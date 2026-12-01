@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Environment & Secrets
+.env
+
+# Database files (DuckDB Lake & DW)
+*.duckdb
+*.duckdb.wal
+data/*.tmp
+data/backup_mac/
+data/test_evidence.json
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

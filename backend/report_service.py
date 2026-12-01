@@ -1,0 +1,516 @@
+"""Layanan Report Data Warehouse (HANYA membaca dari DuckDB DW Star Schema)."""
+
+from __future__ import annotations
+
+import csv
+import io
+from typing import Any
+
+from fastapi import HTTPException
+
+from etl.config import get_settings
+from etl.db_init import TRANSACTION_TYPES, dw_session, init_dw_schema
+
+# Konfigurasi query report per jenis transaksi (seluruhnya membaca dw.fact_* & dw.dim_*)
+REPORT_SPECS: dict[str, dict[str, Any]] = {
+    "inbound": {
+        "title": "Laporan Barang Masuk (Inbound / Titipan Masuk)",
+        "select": """
+            SELECT
+                f.source_detail_pk, f.no_dokumen, f.line_no,
+                d.full_date AS tanggal, w.kode_warehouse, w.nama_warehouse,
+                l.kode_lokasi, p.sku, p.nama_produk,
+                p.historical_nama_kategori AS kategori_saat_trx,
+                p.current_nama_kategori AS kategori_terkini,
+                sup.kode_supplier, sup.nama_supplier, sup.kota AS kota_supplier,
+                e.nama_karyawan AS petugas,
+                f.status_dokumen AS status, f.kondisi_barang, f.satuan,
+                f.qty_diterima AS qty, f.berat_total_kg AS berat_total_kg
+            FROM dw.fact_inbound f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_location l ON f.location_sk = l.location_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+            JOIN dw.dim_supplier sup ON f.supplier_sk = sup.supplier_sk
+            JOIN dw.dim_employee e ON f.employee_sk = e.employee_sk
+        """,
+        "status_col": "f.status_dokumen",
+        "kpi_sql": """
+            SELECT
+                COUNT(DISTINCT f.no_dokumen) AS total_dokumen,
+                COUNT(*) AS total_item,
+                COALESCE(SUM(f.qty_diterima), 0) AS total_qty,
+                COALESCE(SUM(f.berat_total_kg), 0) AS total_nilai
+            FROM dw.fact_inbound f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+        "metric_expr": "f.berat_total_kg",
+        "qty_expr": "f.qty_diterima",
+        "from_join": """
+            FROM dw.fact_inbound f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+    },
+    "stock_opname": {
+        "title": "Laporan Stock Opname Barang Titipan",
+        "select": """
+            SELECT
+                f.source_detail_pk, f.no_dokumen, f.line_no,
+                d.full_date AS tanggal, w.kode_warehouse, w.nama_warehouse,
+                l.kode_lokasi, p.sku, p.nama_produk,
+                p.historical_nama_kategori AS kategori_saat_trx,
+                e.nama_karyawan AS petugas,
+                f.status_opname AS status, f.satuan,
+                f.qty_sistem, f.qty_fisik AS qty, f.qty_selisih, f.berat_selisih_kg,
+                f.keterangan_selisih
+            FROM dw.fact_stock_opname f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_location l ON f.location_sk = l.location_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+            JOIN dw.dim_employee e ON f.employee_sk = e.employee_sk
+        """,
+        "status_col": "f.status_opname",
+        "kpi_sql": """
+            SELECT
+                COUNT(DISTINCT f.no_dokumen) AS total_dokumen,
+                COUNT(*) AS total_item,
+                COALESCE(SUM(f.qty_fisik), 0) AS total_qty,
+                COALESCE(SUM(ABS(f.berat_selisih_kg)), 0) AS total_nilai
+            FROM dw.fact_stock_opname f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+        "metric_expr": "ABS(f.berat_selisih_kg)",
+        "qty_expr": "f.qty_fisik",
+        "from_join": """
+            FROM dw.fact_stock_opname f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+    },
+    "booking": {
+        "title": "Laporan Booking Penitipan Barang di Warehouse",
+        "select": """
+            SELECT
+                f.source_detail_pk, f.no_dokumen, f.line_no,
+                d.full_date AS tanggal, ed.full_date AS tanggal_expired,
+                w.kode_warehouse, w.nama_warehouse,
+                l.kode_lokasi, p.sku, p.nama_produk,
+                p.historical_berat_kg AS berat_satuan_saat_trx,
+                p.current_berat_kg AS berat_satuan_terkini,
+                c.kode_customer, c.nama_customer, c.tier_customer,
+                e.nama_karyawan AS admin_gudang,
+                f.status_booking AS status, f.prioritas, f.satuan,
+                f.qty_booking AS qty, f.berat_booking_kg
+            FROM dw.fact_booking f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_date ed ON f.expired_date_sk = ed.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_location l ON f.location_sk = l.location_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+            JOIN dw.dim_customer c ON f.customer_sk = c.customer_sk
+            JOIN dw.dim_employee e ON f.employee_sk = e.employee_sk
+        """,
+        "status_col": "f.status_booking",
+        "kpi_sql": """
+            SELECT
+                COUNT(DISTINCT f.no_dokumen) AS total_dokumen,
+                COUNT(*) AS total_item,
+                COALESCE(SUM(f.qty_booking), 0) AS total_qty,
+                COALESCE(SUM(f.berat_booking_kg), 0) AS total_nilai
+            FROM dw.fact_booking f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+        "metric_expr": "f.berat_booking_kg",
+        "qty_expr": "f.qty_booking",
+        "from_join": """
+            FROM dw.fact_booking f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+    },
+    "sorting": {
+        "title": "Laporan Sorting Barang Sebelum Masuk Truk",
+        "select": """
+            SELECT
+                f.source_detail_pk, f.no_dokumen, f.line_no,
+                d.full_date AS tanggal, w.kode_warehouse, w.nama_warehouse,
+                l.kode_lokasi, p.sku, p.nama_produk,
+                v.kode_kendaraan, v.no_plat,
+                e.nama_karyawan AS sorter,
+                f.no_booking_ref, f.no_koli, f.zona_staging,
+                f.status_sorting AS status, f.hasil_qc, f.satuan,
+                f.qty_sorted AS qty, f.berat_total_kg
+            FROM dw.fact_sorting f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_location l ON f.location_sk = l.location_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+            JOIN dw.dim_employee e ON f.employee_sk = e.employee_sk
+            JOIN dw.dim_vehicle v ON f.vehicle_sk = v.vehicle_sk
+        """,
+        "status_col": "f.status_sorting",
+        "kpi_sql": """
+            SELECT
+                COUNT(DISTINCT f.no_dokumen) AS total_dokumen,
+                COUNT(*) AS total_item,
+                COALESCE(SUM(f.qty_sorted), 0) AS total_qty,
+                COALESCE(SUM(f.berat_total_kg), 0) AS total_nilai
+            FROM dw.fact_sorting f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+        "metric_expr": "f.berat_total_kg",
+        "qty_expr": "f.qty_sorted",
+        "from_join": """
+            FROM dw.fact_sorting f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+    },
+    "shipment": {
+        "title": "Laporan Pengangkutan (Shipment / Transport)",
+        "select": """
+            SELECT
+                f.source_detail_pk, f.no_dokumen, f.line_no,
+                d.full_date AS tanggal, ed.full_date AS estimasi_tiba,
+                w.kode_warehouse, w.nama_warehouse,
+                l.kode_lokasi, p.sku, p.nama_produk,
+                c.kode_customer, c.nama_customer, c.tier_customer,
+                v.kode_kendaraan, v.no_plat, v.jenis_truk,
+                dr.kode_driver, dr.nama_driver,
+                e.nama_karyawan AS dispatcher,
+                f.status_shipment AS status, f.satuan,
+                f.qty_kirim AS qty, f.berat_kg, f.ongkos_kirim_alokasi
+            FROM dw.fact_shipment f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_date ed ON f.estimasi_date_sk = ed.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_location l ON f.location_sk = l.location_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+            JOIN dw.dim_customer c ON f.customer_sk = c.customer_sk
+            JOIN dw.dim_vehicle v ON f.vehicle_sk = v.vehicle_sk
+            JOIN dw.dim_driver dr ON f.driver_sk = dr.driver_sk
+            JOIN dw.dim_employee e ON f.employee_sk = e.employee_sk
+        """,
+        "status_col": "f.status_shipment",
+        "kpi_sql": """
+            SELECT
+                COUNT(DISTINCT f.no_dokumen) AS total_dokumen,
+                COUNT(*) AS total_item,
+                COALESCE(SUM(f.qty_kirim), 0) AS total_qty,
+                COALESCE(SUM(f.berat_kg), 0) AS total_nilai
+            FROM dw.fact_shipment f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+        "metric_expr": "f.berat_kg",
+        "qty_expr": "f.qty_kirim",
+        "from_join": """
+            FROM dw.fact_shipment f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_product p ON f.product_sk = p.product_sk
+        """,
+    },
+}
+
+
+def _build_where(
+    spec: dict[str, Any],
+    start_date: str | None,
+    end_date: str | None,
+    kode_warehouse: str | None,
+    sku: str | None,
+    status: str | None,
+    search: str | None,
+) -> tuple[str, list[Any]]:
+    clauses = ["d.date_sk > 0"]
+    params: list[Any] = []
+    if start_date:
+        clauses.append("d.full_date >= CAST(? AS DATE)")
+        params.append(start_date)
+    if end_date:
+        clauses.append("d.full_date <= CAST(? AS DATE)")
+        params.append(end_date)
+    if kode_warehouse:
+        clauses.append("w.kode_warehouse = ?")
+        params.append(kode_warehouse.strip().upper())
+    if sku:
+        clauses.append("p.sku = ?")
+        params.append(sku.strip().upper())
+    if status:
+        clauses.append(f"{spec['status_col']} = ?")
+        params.append(status.strip().upper())
+    if search:
+        clauses.append("(f.no_dokumen ILIKE ? OR p.nama_produk ILIKE ?)")
+        like_q = f"%{search.strip()}%"
+        params.extend([like_q, like_q])
+    return " WHERE " + " AND ".join(clauses), params
+
+
+def get_report_filters() -> dict[str, Any]:
+    """Mengambil daftar filter dimensi HANYA dari DuckDB DW."""
+    cfg = get_settings()
+    init_dw_schema(cfg)
+    with dw_session(cfg) as dc:
+        whs = dc.execute(
+            """
+            SELECT DISTINCT kode_warehouse, nama_warehouse, kota
+            FROM dw.dim_warehouse
+            WHERE warehouse_sk > 0 AND is_current = TRUE
+            ORDER BY kode_warehouse
+            """
+        ).fetchall()
+        prods = dc.execute(
+            """
+            SELECT DISTINCT sku, nama_produk, current_nama_kategori, current_berat_kg
+            FROM dw.dim_product
+            WHERE product_sk > 0 AND is_current = TRUE
+            ORDER BY sku
+            """
+        ).fetchall()
+    return {
+        "warehouses": [{"kode_warehouse": r[0], "nama_warehouse": r[1], "kota": r[2]} for r in whs],
+        "products": [
+            {
+                "sku": r[0],
+                "nama_produk": r[1],
+                "kategori": r[2],
+                "current_berat_kg": float(r[3]),
+            }
+            for r in prods
+        ],
+    }
+
+
+def get_dw_overview() -> dict[str, Any]:
+    """Ringkasan seluruh Star Schema & demonstrasi riwayat SCD 2/6 dari DuckDB DW."""
+    cfg = get_settings()
+    init_dw_schema(cfg)
+    with dw_session(cfg) as dc:
+        fact_totals = {}
+        for t in TRANSACTION_TYPES:
+            fact_totals[t] = dc.execute(f"SELECT COUNT(*) FROM dw.fact_{t}").fetchone()[0]
+
+        scd6_history_rel = dc.execute(
+            """
+            SELECT
+                product_sk, sku, nama_produk,
+                current_nama_kategori, current_berat_kg,
+                historical_nama_kategori, historical_berat_kg,
+                previous_nama_kategori, previous_berat_kg,
+                strftime(timezone('UTC', effective_from), '%Y-%m-%dT%H:%M:%SZ') AS effective_from,
+                strftime(timezone('UTC', effective_to), '%Y-%m-%dT%H:%M:%SZ') AS effective_to,
+                is_current, version
+            FROM dw.dim_product
+            WHERE sku IN (
+                SELECT sku FROM dw.dim_product WHERE product_sk > 0 GROUP BY sku HAVING COUNT(*) > 1
+            )
+            ORDER BY sku, version
+            LIMIT 50
+            """
+        )
+        scd6_cols = [d[0] for d in scd6_history_rel.description]
+        scd6_history = [dict(zip(scd6_cols, r)) for r in scd6_history_rel.fetchall()]
+
+        scd2_counts = {}
+        for dim, nk in [
+            ("dim_supplier", "kode_supplier"),
+            ("dim_customer", "kode_customer"),
+            ("dim_location", "kode_lokasi"),
+            ("dim_employee", "kode_karyawan"),
+        ]:
+            rel = dc.execute(
+                f"""
+                SELECT {nk} AS kode, COUNT(*) AS versions
+                FROM dw.{dim}
+                WHERE {nk} <> 'UNKNOWN'
+                GROUP BY {nk}
+                HAVING COUNT(*) > 1
+                ORDER BY versions DESC, kode
+                LIMIT 20
+                """
+            )
+            scd2_counts[dim] = [{"kode": r[0], "versions": r[1]} for r in rel.fetchall()]
+
+    return {
+        "fact_totals": fact_totals,
+        "scd6_product_versions": scd6_history,
+        "scd2_multi_version_entities": scd2_counts,
+    }
+
+
+def query_transaction_report(
+    trx_type: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    kode_warehouse: str | None = None,
+    sku: str | None = None,
+    status: str | None = None,
+    search: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Query report detail, KPI, dan agregasi grafik HANYA dari DuckDB DW."""
+    if trx_type not in REPORT_SPECS:
+        raise HTTPException(status_code=404, detail=f"Jenis report tidak dikenal: {trx_type}")
+
+    spec = REPORT_SPECS[trx_type]
+    where_sql, params = _build_where(spec, start_date, end_date, kode_warehouse, sku, status, search)
+    cfg = get_settings()
+    init_dw_schema(cfg)
+
+    with dw_session(cfg) as dc:
+        kpi_row = dc.execute(spec["kpi_sql"] + where_sql, params).fetchone()
+        kpi = {
+            "total_dokumen": int(kpi_row[0]),
+            "total_item": int(kpi_row[1]),
+            "total_qty": float(kpi_row[2]),
+            "total_nilai": float(kpi_row[3]),
+        }
+
+        # Grafik 1: Tren per Tahun (atau per Bulan jika rentang <= 1 tahun)
+        trend_rel = dc.execute(
+            f"""
+            SELECT
+                strftime(d.full_date, '%Y-%m') AS periode,
+                COUNT(*) AS jumlah_item,
+                COALESCE(SUM({spec['qty_expr']}), 0) AS total_qty,
+                COALESCE(SUM({spec['metric_expr']}), 0) AS total_nilai
+            {spec['from_join']}
+            {where_sql}
+            GROUP BY 1
+            ORDER BY 1 ASC
+            LIMIT 120
+            """,
+            params,
+        )
+        trend_series = [
+            {
+                "periode": r[0],
+                "jumlah_item": int(r[1]),
+                "total_qty": float(r[2]),
+                "total_nilai": float(r[3]),
+            }
+            for r in trend_rel.fetchall()
+        ]
+
+        # Grafik 2: Breakdown per Warehouse
+        wh_rel = dc.execute(
+            f"""
+            SELECT
+                w.kode_warehouse,
+                w.nama_warehouse,
+                COUNT(*) AS jumlah_item,
+                COALESCE(SUM({spec['qty_expr']}), 0) AS total_qty,
+                COALESCE(SUM({spec['metric_expr']}), 0) AS total_nilai
+            {spec['from_join']}
+            {where_sql}
+            GROUP BY 1, 2
+            ORDER BY total_nilai DESC
+            """,
+            params,
+        )
+        by_warehouse = [
+            {
+                "kode_warehouse": r[0],
+                "nama_warehouse": r[1],
+                "jumlah_item": int(r[2]),
+                "total_qty": float(r[3]),
+                "total_nilai": float(r[4]),
+            }
+            for r in wh_rel.fetchall()
+        ]
+
+        # Grafik 3: Top 8 Produk
+        prod_rel = dc.execute(
+            f"""
+            SELECT
+                p.sku,
+                p.nama_produk,
+                COALESCE(SUM({spec['qty_expr']}), 0) AS total_qty,
+                COALESCE(SUM({spec['metric_expr']}), 0) AS total_nilai
+            {spec['from_join']}
+            {where_sql}
+            GROUP BY 1, 2
+            ORDER BY total_nilai DESC
+            LIMIT 8
+            """,
+            params,
+        )
+        top_products = [
+            {
+                "sku": r[0],
+                "nama_produk": r[1],
+                "total_qty": float(r[2]),
+                "total_nilai": float(r[3]),
+            }
+            for r in prod_rel.fetchall()
+        ]
+
+        # Tabel detail terpaginasi
+        rows_rel = dc.execute(
+            f"{spec['select']} {where_sql} ORDER BY d.full_date DESC, f.no_dokumen DESC, f.line_no ASC LIMIT ? OFFSET ?",
+            params + [limit, offset],
+        )
+        cols = [d[0] for d in rows_rel.description]
+        rows = [dict(zip(cols, r)) for r in rows_rel.fetchall()]
+
+    return {
+        "trx_type": trx_type,
+        "title": spec["title"],
+        "kpi": kpi,
+        "trend_series": trend_series,
+        "by_warehouse": by_warehouse,
+        "top_products": top_products,
+        "columns": cols,
+        "rows": rows,
+        "total_rows": kpi["total_item"],
+    }
+
+
+def export_report_csv(
+    trx_type: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    kode_warehouse: str | None = None,
+    sku: str | None = None,
+    status: str | None = None,
+    search: str | None = None,
+) -> str:
+    """Export seluruh hasil report terfilter ke format CSV HANYA dari DuckDB DW."""
+    if trx_type not in REPORT_SPECS:
+        raise HTTPException(status_code=404, detail=f"Jenis report tidak dikenal: {trx_type}")
+
+    spec = REPORT_SPECS[trx_type]
+    where_sql, params = _build_where(spec, start_date, end_date, kode_warehouse, sku, status, search)
+    cfg = get_settings()
+
+    with dw_session(cfg) as dc:
+        rel = dc.execute(
+            f"{spec['select']} {where_sql} ORDER BY d.full_date DESC, f.no_dokumen DESC, f.line_no ASC",
+            params,
+        )
+        cols = [d[0] for d in rel.description]
+        data = rel.fetchall()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(cols)
+    for row in data:
+        writer.writerow(row)
+    return buf.getvalue()
