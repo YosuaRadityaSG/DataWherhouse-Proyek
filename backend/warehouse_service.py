@@ -17,8 +17,10 @@ Dokumen berstatus BATAL / CANCELLED dan baris is_deleted diabaikan.
 from __future__ import annotations
 
 import calendar
+import csv
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+import io
 import json
 import re
 import uuid
@@ -1160,8 +1162,10 @@ def run_auto_check(
             elif trx_type == "inbound":
                 kap = _f(locm.get("kapasitas_unit"))
                 used = used_by_loc.get(loc, 0.0)
-                if exclude_header_id is None and kap and used + total_req > kap:
+                if kap and exclude_header_id is None and used + total_req > kap:
                     checks.append(_chk("KAPASITAS", "Kapasitas Rak", "WARN", f"Rak terisi {_num(used)}/{_num(kap)} unit; tambah {_num(total_req)} melebihi kapasitas"))
+                elif kap and exclude_header_id is not None and used > kap:
+                    checks.append(_chk("KAPASITAS", "Kapasitas Rak", "WARN", f"Rak terisi {_num(used)}/{_num(kap)} unit (melebihi kapasitas rak)"))
                 elif kap:
                     checks.append(_chk("KAPASITAS", "Kapasitas Rak", "OK", f"Rak terisi {_num(used)}/{_num(kap)} unit"))
             elif trx_type == "stock_opname":
@@ -1383,3 +1387,111 @@ def get_checks_overview(limit: int = 50) -> dict[str, Any]:
             "belum_dicek": sum(p["belum_dicek"] for p in per_type),
         },
     }
+
+
+def seed_sample_inspections(
+    conn,
+    transactions: dict[str, dict[str, Any]],
+    masters: dict[str, list[dict]],
+) -> int:
+    """Membuat contoh pemeriksaan barang (1 per jenis transaksi) untuk seed_oltp.py bila tabel kosong."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM trx_pemeriksaan WHERE is_deleted = false")
+        if cur.fetchall()[0][0] > 0:
+            return 0
+        karyawan = masters.get("master_karyawan") or []
+        now_ts = datetime.now(tz=timezone.utc)
+        count = 0
+        for idx, (trx_type, bundle) in enumerate(transactions.items()):
+            headers = bundle.get("headers") or []
+            details = bundle.get("details") or []
+            if not headers:
+                continue
+            # Pilih header bersih pertama yang punya no_dokumen standar
+            target_h = next((h for h in headers if (h.get("no_dokumen") or "").strip()), headers[0])
+            h_id = str(target_h["id"])
+            h_dets = [d for d in details if str(d.get("header_id")) == h_id]
+            petugas = karyawan[idx % len(karyawan)]["nama_karyawan"] if karyawan else "Petugas Gudang"
+            items_payload = [
+                {
+                    "line_no": int(d.get("line_no") or (i + 1)),
+                    "qty_diperiksa": str(d.get(CHECK_SPEC[trx_type]["qty"]) or ""),
+                    "sesuai": True,
+                }
+                for i, d in enumerate(h_dets)
+            ]
+            cur.execute(
+                """
+                INSERT INTO trx_pemeriksaan
+                    (id, trx_type, header_id, no_dokumen, hasil, hasil_otomatis, diperiksa_oleh,
+                     catatan, detail_json, diperiksa_at, created_at, updated_at, is_deleted)
+                VALUES (%s, %s, %s, %s, 'SESUAI', 'LOLOS', %s, %s, %s, %s, %s, %s, false)
+                """,
+                (
+                    str(uuid.uuid4()), trx_type, h_id, target_h.get("no_dokumen"),
+                    petugas, f"Verifikasi awal contoh dokumen {trx_type}",
+                    json.dumps(items_payload), now_ts, now_ts, now_ts,
+                ),
+            )
+            count += 1
+    return count
+
+
+# =============================================================================
+# 6. EXPORT CSV LAPORAN OPERASIONAL (Kapasitas, Stok Item, Kontrak)
+# =============================================================================
+
+
+def _dicts_to_csv(columns: list[str], rows: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(columns)
+    for row in rows:
+        out_row = []
+        for col in columns:
+            val = row.get(col)
+            if isinstance(val, list):
+                out_row.append("; ".join(str(v) for v in val))
+            else:
+                out_row.append("" if val is None else val)
+        writer.writerow(out_row)
+    return buf.getvalue()
+
+
+def export_capacity_csv(kode_warehouse: str | None = None) -> str:
+    data = get_capacity_report(kode_warehouse=kode_warehouse)
+    wh_names = {w["kode_warehouse"]: w["nama_warehouse"] for w in data["warehouses"]}
+    rows = [
+        {**loc, "nama_warehouse": wh_names.get(loc["kode_warehouse"], "-")}
+        for loc in data["locations"]
+    ]
+    cols = [
+        "kode_warehouse", "nama_warehouse", "kode_lokasi", "zona", "lorong", "rak", "bin",
+        "kapasitas_unit", "terpakai_unit", "dibooking_unit", "sisa_unit",
+        "jumlah_sku", "utilisasi_pct", "status",
+    ]
+    return _dicts_to_csv(cols, rows)
+
+
+def export_stock_items_csv(search: str | None = None, kode_warehouse: str | None = None) -> str:
+    data = list_stock_items(search=search, kode_warehouse=kode_warehouse)
+    cols = [
+        "sku", "nama_produk", "nama_kategori", "satuan_standar", "berat_kg",
+        "total_masuk", "total_keluar", "total_booking", "stok", "berat_stok_kg",
+        "jumlah_lokasi", "gudang",
+    ]
+    return _dicts_to_csv(cols, data["items"])
+
+
+def export_contracts_csv(
+    search: str | None = None,
+    status: str | None = None,
+    kode_warehouse: str | None = None,
+) -> str:
+    data = list_contracts(search=search, status=status, kode_warehouse=kode_warehouse)
+    cols = [
+        "no_kontrak", "kode_customer", "nama_customer", "kode_warehouse", "nama_warehouse",
+        "tanggal_mulai", "tanggal_selesai", "durasi_bulan", "tarif_bulanan", "total_nilai",
+        "bulan_berjalan", "tagihan_berjalan", "sisa_nilai", "kapasitas_unit", "status_masa", "catatan",
+    ]
+    return _dicts_to_csv(cols, data["items"])

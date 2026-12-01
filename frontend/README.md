@@ -11,8 +11,14 @@ Pastikan **CockroachDB**, **Backend FastAPI**, dan **Node.js/npm** sudah siap se
 ### Langkah 1 — Pastikan Backend FastAPI Berjalan (Port `8000`)
 Frontend meneruskan seluruh request `/api/*` ke backend di `http://localhost:8000` (dikonfigurasi pada [vite.config.js](vite.config.js)). Dari root proyek:
 
+```bash
+# Linux / macOS
+source .venv/bin/activate
+uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
 ```powershell
-# dari folder root proyek
+# Windows (PowerShell)
 .\.venv\Scripts\Activate.ps1
 uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
 ```
@@ -26,12 +32,12 @@ npm install
 npm run dev
 ```
 
-Buka browser dan akses: **`http://localhost:5173`**
+Buka browser dan akses: **`http://localhost:5173`** *(halaman awal default: **Kapasitas Gudang**).*
 
 ### Langkah 3 — Cek Status Koneksi di Sidebar
 Di bagian kiri atas sidebar terdapat badge status:
-- **`OLTP: Terhubung`** (hijau): koneksi ke CockroachDB via `.env` aktif. Fitur CRUD transaksi, Spam Generator, Simulasi Perubahan Master, dan Ekstraksi ETL siap digunakan.
-- **`OLTP: Offline / Placeholder`** (kuning): CockroachDB belum aktif atau `.env` belum terisi. Halaman **Report DW**, **Overview DW & SCD**, dan **Data Quality (Lake)** tetap dapat membaca DuckDB yang sudah terisi, tetapi fitur tulis ke OLTP akan menampilkan pesan kendala koneksi.
+- **`CockroachDB terhubung`** (hijau): koneksi ke CockroachDB via `.env` aktif. Seluruh halaman **Operasional Gudang**, **Transaksi OLTP**, **Spam Generator**, **Simulasi Perubahan Master**, dan **Ekstraksi ETL** siap digunakan.
+- **`CockroachDB offline`** (kuning): CockroachDB belum aktif atau `.env` belum terisi. Halaman **Report DW**, **Overview DW & SCD**, dan **Data Quality (Lake)** tetap dapat membaca DuckDB yang sudah terisi, tetapi fitur operasional & tulis OLTP akan menampilkan banner kendala koneksi.
 
 ---
 
@@ -116,30 +122,59 @@ Saat tombol **`Simpan ke CockroachDB`** ditekan pada menu **`Booking Barang`**:
 
 ## 3. Langkah-Langkah Menggunakan Tiap Fitur di Frontend
 
+### Fitur 0 — 5 Halaman Operasional Gudang (Real-Time CockroachDB)
+Menu di sidebar bagian **Operasional Gudang**:
+
+1. **`Kapasitas Gudang`** *(halaman awal aplikasi)*:
+   - Memantau KPI kapasitas total, terpakai (stok di rak), persentase utilisasi keseluruhan, dan jumlah rak penuh (`≥ 90%`).
+   - Filter berdasarkan gudang tertentu, tinjau kartu per gudang (termasuk kapasitas dikontrak & pendapatan sewa bulanan), grafik perbandingan kapasitas vs terpakai vs dikontrak, dan tabel utilisasi seluruh rak dengan badge status (`AMAN`, `HAMPIR PENUH`, `PENUH`, `MELEBIHI KAPASITAS`).
+   - Klik **`Export CSV`** di pojok kanan atas untuk mengunduh laporan kapasitas rak (`kapasitas_gudang.csv`).
+2. **`Master Produk`**:
+   - Ketik di kotak pencarian untuk menyaring SKU, nama produk, atau kategori secara langsung (*debounced search*) dan filter dropdown kategori.
+   - Klik **`+ Tambah Produk`** untuk menambah barang titipan baru (SKU dibuat otomatis `SKU-xxxx` bila dikosongkan; **tanpa kolom harga** — fokus pada kategori, satuan standar, dan berat satuan `Kg`).
+   - Klik **`Edit`** untuk memperbarui nama, kategori, satuan, berat, atau status; klik jumlah lokasi/stok untuk langsung melompat ke detail posisi stok item tersebut.
+3. **`Stok per Item & Lokasi`**:
+   - Melihat total masuk, total keluar, stok di rak, total dibooking, berat stok (`Kg`), serta daftar gudang tempat tiap SKU tersimpan.
+   - Klik **`Export CSV`** untuk mengunduh laporan stok per item (`stok_per_item.csv`).
+   - Klik salah satu baris SKU untuk membuka halaman **Detail Posisi Item**: tabel & grafik stok per gudang, rincian rak (`Zona / Lorong / Rak / Bin`), serta 30 riwayat pergerakan terakhir.
+4. **`Kontrak & Biaya Sewa`**:
+   - Mengelola kontrak sewa jasa penyimpanan per customer & gudang dengan tarif standar **Rp 30.000.000/bulan** (dapat disesuaikan per kontrak).
+   - Klik **`+ Kontrak Baru`**, tentukan tanggal mulai dan akhir kontrak (berdasarkan **durasi bulan** atau **tanggal selesai**), alokasi ruang (`unit`), dan lihat pratinjau total biaya + tanggal berlaku sebelum menyimpan.
+   - Klik ikon mata (**Detail**) untuk melihat jadwal tagihan bulanan lengkap (`SUDAH JATUH TEMPO` / `AKAN DATANG`). Klik **`Export CSV`** untuk mengunduh `kontrak_penyimpanan.csv`.
+5. **`Pengecekan Barang`**:
+   - Menampilkan ringkasan progres pengecekan (total dokumen, sudah dicek, belum dicek, `SESUAI` / `TIDAK SESUAI`) untuk kelima jenis transaksi beserta riwayat pemeriksaan terakhir.
+   - Klik tombol **`Cek`** pada baris transaksi mana pun di halaman **Transaksi** untuk menjalankan validasi otomatis + mencatat verifikasi fisik petugas.
+
+---
+
 ### Fitur A — Form & Daftar CRUD 5 Transaksi OLTP (CockroachDB)
-Menu di sidebar bagian **Transaksi OLTP (CockroachDB)**:
-- **`Barang Masuk (Inbound)`**
+Menu di sidebar bagian **Transaksi (CockroachDB)**:
+- **`Barang Masuk`**
 - **`Stock Opname`**
 - **`Booking Barang`**
 - **`Sorting Truk`**
-- **`Pengangkutan (Shipment)`**
+- **`Pengangkutan`**
 
 **Langkah penggunaan:**
 1. **Melihat & Mencari Transaksi**:
    - Pilih salah satu dari 5 menu transaksi di sidebar.
-   - Ketik nomor dokumen atau catatan pada kotak **`Cari No. Dokumen / Catatan`**, pilih **`Filter Warehouse`** bila perlu, lalu klik **`Cari`** (atau **`Refresh`** untuk memuat ulang).
+   - Ketik nomor dokumen atau catatan pada kotak **`Cari No. Dokumen / Catatan`**, pilih filter **`Gudang`** bila perlu, lalu klik **`Cari`** (atau **`Refresh`** untuk memuat ulang).
+   - Kolom **`Cek Barang`** menampilkan status hasil pemeriksaan fisik terakhir (`SESUAI`, `TIDAK SESUAI`, atau `Belum dicek`).
    - Gunakan tombol **`Sebelumnya`** / **`Berikutnya`** di bawah tabel untuk berpindah halaman.
 2. **Menambah Transaksi Baru**:
    - Klik tombol **`+ Tambah Transaksi`** di pojok kanan atas.
-   - Isi form **Data Header** (No. Dokumen, Tanggal, Warehouse, Supplier/Customer/Kendaraan/Driver, Status, Catatan).
-   - Isi tabel **Detail Item**; klik **`+ Tambah Baris Item`** untuk menambah item atau ikon tempat sampah untuk menghapus baris.
-   - *(Opsional untuk uji Data Quality)*: Centang **`Mode Input Teks Bebas (uji data kotor / typo)`** di kanan atas modal agar dropdown berubah menjadi kotak teks bebas, lalu coba masukkan tanggal berformat `24/11/2026`, status typo `teriam`, qty `-5` atau `10 pcs`, atau kode fiktif `SKU-9999`.
+   - Isi form **Data Dokumen** (tanggal terisi otomatis hari ini; pilihan lokasi rak otomatis disaring mengikuti gudang yang dipilih; satuan & nama produk terisi otomatis saat SKU dipilih).
+   - Isi tabel **Detail Barang**; klik **`+ Tambah Baris`** untuk menambah item atau ikon tempat sampah untuk menghapus baris.
+   - Klik **`Cek Barang`** sebelum menyimpan untuk melihat validasi otomatis (duplikat nomor dokumen, format tanggal, referensi master, stok, kapasitas rak, dan berat).
+   - *(Opsional untuk uji Data Quality)*: Centang **`Mode input teks bebas (uji data kotor / typo)`** di kanan atas modal agar dropdown berubah menjadi kotak teks bebas, lalu coba masukkan tanggal berformat `24/11/2026`, status typo `teriam`, qty `-5` atau `10 pcs`, atau kode fiktif `SKU-9999`.
    - Klik **`Simpan ke CockroachDB`**.
-3. **Mengubah (Update) Transaksi**:
-   - Pada baris yang diinginkan di tabel daftar, klik **`Edit`**.
+3. **Mengecek Fisik Barang (`Cek`)**:
+   - Klik tombol hijau **`Cek`** pada baris transaksi untuk membuka modal pengecekan otomatis + form verifikasi fisik petugas (`Qty Dihitung`, centang `Sesuai?`, nama petugas, dan catatan), lalu klik **`Tandai SESUAI`** atau **`Tandai TIDAK SESUAI`**.
+4. **Mengubah (Update) Transaksi**:
+   - Pada baris yang diinginkan di tabel daftar, klik **`Edit`**. Form terbuka dengan dropdown terstruktur (opsi nilai tidak terdaftar tetap terjaga bila mengedit data kotor, dan mode teks bebas tetap bisa diaktifkan).
    - Ubah nilai header atau detail item, lalu klik **`Simpan ke CockroachDB`**. Nilai `updated_at` di CockroachDB akan diperbarui agar ikut tertarik pada proses ETL incremental berikutnya.
-4. **Menghapus (Soft Delete) Transaksi**:
-   - Klik tombol **`Hapus`** pada baris transaksi lalu konfirmasi dialog.
+5. **Menghapus (Soft Delete) Transaksi**:
+   - Klik tombol merah ikon tempat sampah pada baris transaksi lalu konfirmasi dialog.
    - Baris ditandai `is_deleted = true` di CockroachDB sehingga akan otomatis dihapus dari layer `clean` dan tabel `fact_*` DW saat ETL dijalankan kembali.
 
 ---
@@ -203,10 +238,10 @@ Menu: **`Data Quality (Lake)`**
 ---
 
 ### Fitur E — Halaman Overview Data Warehouse & Riwayat SCD
-Menu: **`Overview DW & SCD`** (halaman awal aplikasi)
+Menu: **`Overview DW & SCD`**
 
 **Langkah penggunaan:**
-1. Lihat 5 kartu jumlah baris **`Fact Inbound`**, **`Fact Stock Opname`**, **`Fact Booking`**, **`Fact Sorting`**, dan **`Fact Shipment`**. Klik salah satu kartu untuk langsung melompat ke halaman Report transaksi tersebut.
+1. Lihat **7 kartu** jumlah baris **`Fact Inbound`**, **`Fact Stock Opname`**, **`Fact Booking`**, **`Fact Sorting`**, **`Fact Shipment`**, **`Fact Kontrak Sewa`**, dan **`Fact Pemeriksaan`**. Klik salah satu kartu untuk langsung melompat ke halaman Report DW tersebut.
 2. Pada tabel **`Riwayat SCD Tipe 6 — dim_product (Hybrid Type 1 + 2 + 3)`**, periksa barang titipan yang memiliki lebih dari 1 versi setelah simulasi perubahan berat satuan/kategori:
    - Kolom **`Current Berat Kg (T1)`** menampilkan berat satuan terbaru pada **semua** versi SKU tersebut.
    - Kolom **`Historical Berat Kg (T2)`** menyimpan berat satuan yang berlaku pada rentang `Effective From` s.d. `Effective To`.
@@ -216,29 +251,31 @@ Menu: **`Overview DW & SCD`** (halaman awal aplikasi)
 
 ---
 
-### Fitur F — 5 Halaman Report Data Warehouse & Export CSV
-Menu di sidebar bagian **Report Data Warehouse (DuckDB)**:
+### Fitur F — 7 Halaman Report Data Warehouse & Export CSV
+Menu di sidebar bagian **Report Data Warehouse**:
 - **`Report Inbound`**
 - **`Report Stock Opname`**
 - **`Report Booking`**
 - **`Report Sorting`**
 - **`Report Shipment`**
+- **`Report Kontrak Sewa`** *(dari `dw.fact_contract`)*
+- **`Report Pengecekan`** *(dari `dw.fact_inspection`)*
 
 *(Seluruh data di halaman ini dibaca **hanya dari DuckDB Data Warehouse Star Schema**).*
 
 **Langkah penggunaan:**
-1. Pilih salah satu dari 5 halaman report di sidebar.
+1. Pilih salah satu dari 7 halaman report di sidebar.
 2. Atur filter sesuai kebutuhan pada panel filter:
    - **`Tanggal Mulai`** dan **`Tanggal Selesai`**
    - **`Warehouse`**
-   - **`Produk (SKU)`**
-   - **`Cari No. Dokumen / Produk`**
+   - **`Produk (SKU)`** *(tampil pada 5 report transaksi barang)*
+   - **`Pencarian`** *(No. Dokumen / Produk / Customer / Petugas sesuai jenis report)*
 3. Klik **`Terapkan`** untuk memperbarui KPI, grafik, dan tabel (atau klik **`Reset`** untuk menghapus semua filter).
 4. Analisis hasil laporan melalui:
-   - **4 Kartu KPI**: Total Dokumen, Total Baris Detail (Fact), Total Qty, dan Total Nilai/Berat.
-   - **3 Grafik**: **`Tren Bulanan`**, **`Distribusi per Warehouse`**, dan **`Top 8 Produk Berdasarkan Nilai / Volume`**.
+   - **4 Kartu KPI**: Total Dokumen, Total Baris Fact, Total Qty/Ruang/Item, dan Total Berat/Nilai Kontrak/Pemeriksaan Sesuai.
+   - **3 Grafik**: **`Tren Bulanan`**, **`Distribusi per Warehouse`**, dan **`Top 8 Produk / Customer / Jenis Transaksi`**.
    - **Tabel Detail Star Schema DW**: menelusuri detail transaksi hasil as-of join dimensi (termasuk kolom historis vs terkini pada produk SCD6). Gunakan **`Sebelumnya`** / **`Berikutnya`** untuk navigasi halaman (maks. 25 baris/halaman).
-5. Klik tombol **`Export CSV`** di pojok kanan atas untuk mengunduh seluruh hasil report sesuai filter aktif ke file `report_<jenis_transaksi>.csv`.
+5. Klik tombol **`Export CSV`** di pojok kanan atas untuk mengunduh seluruh hasil report sesuai filter aktif ke file `report_<jenis_report>.csv`.
 
 ---
 
@@ -246,7 +283,7 @@ Menu di sidebar bagian **Report Data Warehouse (DuckDB)**:
 
 | Gejala di Frontend | Penyebab Umum | Solusi |
 | :--- | :--- | :--- |
-| Badge sidebar **`OLTP: Offline / Placeholder`** atau alert koneksi `503` | CockroachDB belum aktif atau `.env` belum terisi | Pastikan node CockroachDB berjalan, isi `.env` dari `.env.example`, lalu restart `uvicorn`. |
-| Halaman Report menampilkan `0` baris | ETL belum pernah dijalankan ke DW | Buka **`Kontrol ETL & Watermark`** dan klik **`Jalankan ETL Incremental`**. |
+| Badge sidebar **`CockroachDB offline`** atau alert koneksi `503` | CockroachDB belum aktif atau `.env` belum terisi | Pastikan node CockroachDB berjalan, isi `.env` dari `.env.example`, lalu restart `uvicorn`. |
+| Halaman Report DW menampilkan `0` baris | ETL belum pernah dijalankan ke DW | Buka **`Kontrol ETL & Watermark`** dan klik **`Jalankan ETL Incremental`**. |
 | Error koneksi API / halaman kosong | Backend FastAPI belum berjalan di port `8000` | Jalankan `uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload`. |
-| Daftar dropdown master kosong saat klik **`+ Tambah Transaksi`** | Tabel OLTP belum diinisialisasi atau belum di-seed | Jalankan `python scripts/seed_oltp.py` atau klik **`Uji & Init Skema OLTP`** di **`Kontrol ETL & Watermark`**. |
+| Daftar dropdown master kosong saat klik **`+ Tambah Transaksi`** | Tabel OLTP belum diinisialisasi atau belum di-seed | Jalankan `python scripts/seed_oltp.py --reset` atau klik **`Uji & Init Skema OLTP`** di **`Kontrol ETL & Watermark`**. |

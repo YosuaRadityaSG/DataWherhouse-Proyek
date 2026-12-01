@@ -34,6 +34,11 @@ def test_backend_api_reports_dq_and_csv(tmp_path: Path, monkeypatch):
         _insert_oltp(oltp_raw, f"trx_{trx_type}_header", bundle["headers"])
         _insert_oltp(oltp_raw, f"trx_{trx_type}_detail", bundle["details"])
 
+    # Seed contoh kontrak & pemeriksaan agar report DW contract & inspection juga terisi
+    from backend.warehouse_service import seed_sample_contracts, seed_sample_inspections
+    seed_sample_contracts(oltp_adapter, payload["masters"])
+    seed_sample_inspections(oltp_adapter, payload["transactions"], payload["masters"])
+
     cfg = get_settings()
     run_full_pipeline(settings=cfg, oltp_conn=oltp_adapter)
 
@@ -56,7 +61,7 @@ def test_backend_api_reports_dq_and_csv(tmp_path: Path, monkeypatch):
     etl_st = client.get("/api/etl/status")
     assert etl_st.status_code == 200
     st_body = etl_st.json()
-    assert len(st_body["watermarks"]) == 19
+    assert len(st_body["watermarks"]) == 21
     assert st_body["reconciliation"]["totals"]["fact_equals_clean"] is True
     assert st_body["reconciliation"]["totals"]["detail_diff_equals_detail_rejects"] is True
 
@@ -67,19 +72,21 @@ def test_backend_api_reports_dq_and_csv(tmp_path: Path, monkeypatch):
     assert dq_body["summary"]["total_rejected_rows"] > 0
     assert dq_body["summary"]["total_dirty_found"] > dq_body["summary"]["total_rejected_rows"]
 
-    # 3. DW Overview (termasuk SCD6 multi-versi) & Report Filters
+    # 3. DW Overview (termasuk SCD6 multi-versi + fact operasional contract & inspection) & Report Filters
     ov = client.get("/api/reports/overview")
     assert ov.status_code == 200
     assert len(ov.json()["scd6_product_versions"]) >= 2
     for trx_type in TRANSACTION_TYPES:
         assert ov.json()["fact_totals"][trx_type] > 0
+    assert ov.json()["fact_totals"]["contract"] > 0
+    assert ov.json()["fact_totals"]["inspection"] > 0
 
     flt = client.get("/api/reports/filters")
     assert flt.status_code == 200
     assert len(flt.json()["warehouses"]) == 5
     assert len(flt.json()["products"]) == 40
 
-    # 4. Semua 5 Halaman Report & Export CSV
+    # 4. Semua 5 Halaman Report Transaksi + 2 Report DW Operasional & Export CSV
     for trx_type in TRANSACTION_TYPES:
         rep = client.get(f"/api/reports/{trx_type}?kode_warehouse=WH-JKT-01")
         assert rep.status_code == 200
@@ -90,6 +97,14 @@ def test_backend_api_reports_dq_and_csv(tmp_path: Path, monkeypatch):
         assert len(rep_json["rows"]) > 0
 
         csv_res = client.get(f"/api/reports/{trx_type}/export.csv?kode_warehouse=WH-JKT-01")
+        assert csv_res.status_code == 200
+        assert "no_dokumen" in csv_res.text
+
+    for op_rep in ("contract", "inspection"):
+        rep = client.get(f"/api/reports/{op_rep}")
+        assert rep.status_code == 200
+        assert rep.json()["kpi"]["total_item"] > 0
+        csv_res = client.get(f"/api/reports/{op_rep}/export.csv")
         assert csv_res.status_code == 200
         assert "no_dokumen" in csv_res.text
 

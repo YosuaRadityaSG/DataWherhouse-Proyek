@@ -6,7 +6,8 @@
 -- - stg : staging untuk pola ETLT (Extract dari lake, Transform ringan, Load ke stg,
 --         Transform akhir SCD + as-of join fact di DW).
 -- - dw  : Star Schema lengkap dengan surrogate keys, unknown member (-1),
---         dim_date, SCD Tipe 2, SCD Tipe 6 (dim_product), dan 5 Fact Tables.
+--         dim_date, SCD Tipe 2, SCD Tipe 6 (dim_product), 5 Fact Transaksi
+--         Utama + 2 Fact Operasional (fact_contract & fact_inspection).
 -- =============================================================================
 
 CREATE SCHEMA IF NOT EXISTS stg;
@@ -309,6 +310,44 @@ CREATE TABLE IF NOT EXISTS dw.fact_shipment (
     _loaded_at TIMESTAMPTZ NOT NULL
 );
 
+-- 2 FACT OPERASIONAL TAMBAHAN (Kontrak Penyimpanan & Pemeriksaan Barang)
+CREATE TABLE IF NOT EXISTS dw.fact_contract (
+    source_contract_pk VARCHAR PRIMARY KEY,
+    start_date_sk INTEGER NOT NULL,
+    end_date_sk INTEGER NOT NULL,
+    warehouse_sk BIGINT NOT NULL,
+    customer_sk BIGINT NOT NULL,
+    no_kontrak VARCHAR NOT NULL,
+    status_kontrak VARCHAR NOT NULL,
+    catatan VARCHAR,
+    trx_timestamp TIMESTAMPTZ NOT NULL,
+    kapasitas_unit INTEGER NOT NULL,
+    durasi_bulan INTEGER NOT NULL,
+    tarif_bulanan DECIMAL(16,2) NOT NULL,
+    total_nilai_kontrak DECIMAL(18,2) NOT NULL,
+    _batch_id VARCHAR NOT NULL,
+    _loaded_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dw.fact_inspection (
+    source_inspection_pk VARCHAR PRIMARY KEY,
+    source_header_pk VARCHAR NOT NULL,
+    date_sk INTEGER NOT NULL,
+    warehouse_sk BIGINT NOT NULL,
+    trx_type VARCHAR NOT NULL,
+    no_dokumen VARCHAR NOT NULL,
+    hasil VARCHAR NOT NULL,
+    hasil_otomatis VARCHAR NOT NULL,
+    diperiksa_oleh VARCHAR NOT NULL,
+    catatan VARCHAR,
+    trx_timestamp TIMESTAMPTZ NOT NULL,
+    jumlah_item_diperiksa INTEGER NOT NULL,
+    jumlah_item_tidak_sesuai INTEGER NOT NULL,
+    is_sesuai INTEGER NOT NULL,
+    _batch_id VARCHAR NOT NULL,
+    _loaded_at TIMESTAMPTZ NOT NULL
+);
+
 -- =============================================================================
 -- BAGIAN C: TABEL STAGING DW (Pola ETLT)
 -- =============================================================================
@@ -527,5 +566,40 @@ CREATE TABLE IF NOT EXISTS stg.fact_shipment_src (
     qty_kirim DECIMAL(15,2),
     berat_kg DECIMAL(12,3),
     ongkos_kirim_alokasi DECIMAL(15,2),
+    _batch_id VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS stg.fact_contract_src (
+    source_contract_pk VARCHAR,
+    start_date_sk INTEGER,
+    end_date_sk INTEGER,
+    kode_warehouse VARCHAR,
+    kode_customer VARCHAR,
+    no_kontrak VARCHAR,
+    status_kontrak VARCHAR,
+    catatan VARCHAR,
+    trx_timestamp TIMESTAMPTZ,
+    kapasitas_unit INTEGER,
+    durasi_bulan INTEGER,
+    tarif_bulanan DECIMAL(16,2),
+    total_nilai_kontrak DECIMAL(18,2),
+    _batch_id VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS stg.fact_inspection_src (
+    source_inspection_pk VARCHAR,
+    source_header_pk VARCHAR,
+    date_sk INTEGER,
+    kode_warehouse VARCHAR,
+    trx_type VARCHAR,
+    no_dokumen VARCHAR,
+    hasil VARCHAR,
+    hasil_otomatis VARCHAR,
+    diperiksa_oleh VARCHAR,
+    catatan VARCHAR,
+    trx_timestamp TIMESTAMPTZ,
+    jumlah_item_diperiksa INTEGER,
+    jumlah_item_tidak_sesuai INTEGER,
+    is_sesuai INTEGER,
     _batch_id VARCHAR
 );

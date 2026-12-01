@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Flame, GitBranch, Sparkles } from 'lucide-react'
 import { api } from '../api'
+import { Alert } from '../ui'
 
 export default function SpamPage() {
   const [trxType, setTrxType] = useState('all')
@@ -51,19 +52,14 @@ export default function SpamPage() {
         </div>
       </div>
 
-      {error && (
-        <div className="alert err">
-          <span>{error}</span>
-          <button className="btn btn-sm" onClick={() => setError('')}>Tutup</button>
-        </div>
-      )}
+      <Alert onClose={() => setError('')}>{error}</Alert>
 
       <div className="chart-grid">
         <div className="panel">
           <div className="panel-header">
-            <h3><Flame size={16} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />Generator "Orang Rese" (Data Kotor)</h3>
+            <h3><Flame size={16} /> Generator &ldquo;Orang Rese&rdquo; (Data Kotor)</h3>
           </div>
-          <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
+          <p className="muted" style={{ marginTop: 0 }}>
             Menghasilkan batch transaksi ke CockroachDB berisi gabungan data normal dan 8 jenis data kotor:
             format tanggal beragam, qty negatif/nol/teks, spasi &amp; huruf acak, typo status, kolom kosong,
             duplikat dokumen, satuan tidak konsisten, dan kode master fiktif.
@@ -111,9 +107,9 @@ export default function SpamPage() {
 
           {spamRes && (
             <div style={{ marginTop: 16 }}>
-              <div className="alert ok">
-                <span>Berhasil menyuntikkan batch spam pada {new Date(spamRes.injected_at).toLocaleString('id-ID')}.</span>
-              </div>
+              <Alert kind="ok">
+                Berhasil menyuntikkan batch spam pada {new Date(spamRes.injected_at).toLocaleString('id-ID')}.
+              </Alert>
               <pre style={{ background: '#0f172a', color: '#e2e8f0', padding: 12, borderRadius: 8, overflowX: 'auto', fontSize: 12 }}>
                 {JSON.stringify(spamRes.results, null, 2)}
               </pre>
@@ -123,9 +119,9 @@ export default function SpamPage() {
 
         <div className="panel">
           <div className="panel-header">
-            <h3><GitBranch size={16} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />Simulasi Perubahan Master &amp; Transaksi Baru (Demo SCD)</h3>
+            <h3><GitBranch size={16} /> Simulasi Perubahan Master &amp; Transaksi Baru (Demo SCD)</h3>
           </div>
-          <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
+          <p className="muted" style={{ marginTop: 0 }}>
             Mengubah berat satuan &amp; kategori produk (SCD Tipe 6), alamat supplier, tier customer, mutasi karyawan,
             dan kapasitas lokasi (SCD Tipe 2), melakukan soft-delete 1 transaksi, serta menambah 5 transaksi baru per jenis.
             Setelah klik tombol ini, buka halaman <strong>Kontrol ETL</strong> lalu klik <strong>Jalankan ETL</strong>.
@@ -138,9 +134,9 @@ export default function SpamPage() {
 
           {simRes && (
             <div style={{ marginTop: 16 }}>
-              <div className="alert ok">
-                <span>Simulasi perubahan master &amp; transaksi baru berhasil ditulis ke CockroachDB!</span>
-              </div>
+              <Alert kind="ok">
+                Simulasi perubahan master &amp; transaksi baru berhasil ditulis ke CockroachDB!
+              </Alert>
               <pre style={{ background: '#0f172a', color: '#e2e8f0', padding: 12, borderRadius: 8, overflowX: 'auto', fontSize: 12, maxHeight: 360 }}>
                 {JSON.stringify(simRes, null, 2)}
               </pre>

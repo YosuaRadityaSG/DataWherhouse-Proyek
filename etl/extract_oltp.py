@@ -79,6 +79,20 @@ def extract_incremental_to_lake(
             total_extracted += count
 
             if count == 0:
+                # Daftarkan baris watermark awal (0 baris) bila tabel belum tercatat agar seluruh 21 tabel terlihat di UI
+                has_wm = lake_conn.execute(
+                    "SELECT 1 FROM meta.etl_watermark WHERE source_table = ?",
+                    [table_name],
+                ).fetchone()
+                if not has_wm:
+                    lake_conn.execute(
+                        """
+                        INSERT INTO meta.etl_watermark
+                        (source_table, last_updated_at, last_source_pk, last_batch_id, rows_extracted_last, total_rows_extracted, updated_at)
+                        VALUES (?, NULL, NULL, ?, 0, 0, ?)
+                        """,
+                        [table_name, batch_id, ingested_at],
+                    )
                 continue
 
             # Ambil nama kolom target pada tabel raw di DuckDB

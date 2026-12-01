@@ -226,6 +226,86 @@ REPORT_SPECS: dict[str, dict[str, Any]] = {
             JOIN dw.dim_product p ON f.product_sk = p.product_sk
         """,
     },
+    "contract": {
+        "title": "Laporan Kontrak Jasa Penyimpanan Gudang (DW)",
+        "has_product": False,
+        "select": """
+            SELECT
+                f.source_contract_pk, f.no_kontrak AS no_dokumen,
+                d.full_date AS tanggal, ed.full_date AS tanggal_selesai,
+                w.kode_warehouse, w.nama_warehouse,
+                c.kode_customer, c.nama_customer, c.tier_customer,
+                f.status_kontrak AS status,
+                f.kapasitas_unit, f.durasi_bulan,
+                f.tarif_bulanan, f.total_nilai_kontrak, f.catatan
+            FROM dw.fact_contract f
+            JOIN dw.dim_date d ON f.start_date_sk = d.date_sk
+            JOIN dw.dim_date ed ON f.end_date_sk = ed.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_customer c ON f.customer_sk = c.customer_sk
+        """,
+        "status_col": "f.status_kontrak",
+        "search_clause": "(f.no_kontrak ILIKE ? OR c.nama_customer ILIKE ?)",
+        "order_by": "d.full_date DESC, f.no_kontrak DESC",
+        "kpi_sql": """
+            SELECT
+                COUNT(DISTINCT f.no_kontrak) AS total_dokumen,
+                COUNT(*) AS total_item,
+                COALESCE(SUM(f.kapasitas_unit), 0) AS total_qty,
+                COALESCE(SUM(f.total_nilai_kontrak), 0) AS total_nilai
+            FROM dw.fact_contract f
+            JOIN dw.dim_date d ON f.start_date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_customer c ON f.customer_sk = c.customer_sk
+        """,
+        "metric_expr": "f.total_nilai_kontrak",
+        "qty_expr": "f.kapasitas_unit",
+        "from_join": """
+            FROM dw.fact_contract f
+            JOIN dw.dim_date d ON f.start_date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+            JOIN dw.dim_customer c ON f.customer_sk = c.customer_sk
+        """,
+        "top_group_cols": ("c.kode_customer", "c.nama_customer"),
+    },
+    "inspection": {
+        "title": "Laporan Pemeriksaan & Verifikasi Barang (DW)",
+        "has_product": False,
+        "select": """
+            SELECT
+                f.source_inspection_pk, f.no_dokumen,
+                d.full_date AS tanggal,
+                w.kode_warehouse, w.nama_warehouse,
+                f.trx_type, f.hasil AS status, f.hasil_otomatis,
+                f.diperiksa_oleh,
+                f.jumlah_item_diperiksa, f.jumlah_item_tidak_sesuai,
+                f.catatan
+            FROM dw.fact_inspection f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+        """,
+        "status_col": "f.hasil",
+        "search_clause": "(f.no_dokumen ILIKE ? OR f.diperiksa_oleh ILIKE ?)",
+        "order_by": "d.full_date DESC, f.trx_timestamp DESC, f.no_dokumen DESC",
+        "kpi_sql": """
+            SELECT
+                COUNT(DISTINCT f.no_dokumen) AS total_dokumen,
+                COUNT(*) AS total_item,
+                COALESCE(SUM(f.jumlah_item_diperiksa), 0) AS total_qty,
+                COALESCE(SUM(f.is_sesuai), 0) AS total_nilai
+            FROM dw.fact_inspection f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+        """,
+        "metric_expr": "f.is_sesuai",
+        "qty_expr": "f.jumlah_item_diperiksa",
+        "from_join": """
+            FROM dw.fact_inspection f
+            JOIN dw.dim_date d ON f.date_sk = d.date_sk
+            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
+        """,
+        "top_group_cols": ("UPPER(f.trx_type)", "f.hasil"),
+    },
 }
 
 
@@ -249,14 +329,15 @@ def _build_where(
     if kode_warehouse:
         clauses.append("w.kode_warehouse = ?")
         params.append(kode_warehouse.strip().upper())
-    if sku:
+    if sku and spec.get("has_product", True):
         clauses.append("p.sku = ?")
         params.append(sku.strip().upper())
     if status:
         clauses.append(f"{spec['status_col']} = ?")
         params.append(status.strip().upper())
     if search:
-        clauses.append("(f.no_dokumen ILIKE ? OR p.nama_produk ILIKE ?)")
+        search_clause = spec.get("search_clause", "(f.no_dokumen ILIKE ? OR p.nama_produk ILIKE ?)")
+        clauses.append(search_clause)
         like_q = f"%{search.strip()}%"
         params.extend([like_q, like_q])
     return " WHERE " + " AND ".join(clauses), params
@@ -305,6 +386,8 @@ def get_dw_overview() -> dict[str, Any]:
         fact_totals = {}
         for t in TRANSACTION_TYPES:
             fact_totals[t] = dc.execute(f"SELECT COUNT(*) FROM dw.fact_{t}").fetchone()[0]
+        fact_totals["contract"] = dc.execute("SELECT COUNT(*) FROM dw.fact_contract").fetchone()[0]
+        fact_totals["inspection"] = dc.execute("SELECT COUNT(*) FROM dw.fact_inspection").fetchone()[0]
 
         scd6_history_rel = dc.execute(
             """
@@ -436,12 +519,13 @@ def query_transaction_report(
             for r in wh_rel.fetchall()
         ]
 
-        # Grafik 3: Top 8 Produk
+        # Grafik 3: Top 8 Produk (atau Customer/Jenis Transaksi untuk report operasional)
+        grp_code_col, grp_name_col = spec.get("top_group_cols", ("p.sku", "p.nama_produk"))
         prod_rel = dc.execute(
             f"""
             SELECT
-                p.sku,
-                p.nama_produk,
+                {grp_code_col} AS kode,
+                {grp_name_col} AS nama,
                 COALESCE(SUM({spec['qty_expr']}), 0) AS total_qty,
                 COALESCE(SUM({spec['metric_expr']}), 0) AS total_nilai
             {spec['from_join']}
@@ -463,8 +547,9 @@ def query_transaction_report(
         ]
 
         # Tabel detail terpaginasi
+        order_by = spec.get("order_by", "d.full_date DESC, f.no_dokumen DESC, f.line_no ASC")
         rows_rel = dc.execute(
-            f"{spec['select']} {where_sql} ORDER BY d.full_date DESC, f.no_dokumen DESC, f.line_no ASC LIMIT ? OFFSET ?",
+            f"{spec['select']} {where_sql} ORDER BY {order_by} LIMIT ? OFFSET ?",
             params + [limit, offset],
         )
         cols = [d[0] for d in rows_rel.description]
@@ -501,8 +586,9 @@ def export_report_csv(
     cfg = get_settings()
 
     with dw_session(cfg) as dc:
+        order_by = spec.get("order_by", "d.full_date DESC, f.no_dokumen DESC, f.line_no ASC")
         rel = dc.execute(
-            f"{spec['select']} {where_sql} ORDER BY d.full_date DESC, f.no_dokumen DESC, f.line_no ASC",
+            f"{spec['select']} {where_sql} ORDER BY {order_by}",
             params,
         )
         cols = [d[0] for d in rel.description]

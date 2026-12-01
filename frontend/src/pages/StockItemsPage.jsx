@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Search, RefreshCw, MapPin, Warehouse, Package, ArrowLeft } from 'lucide-react'
+import { Search, RefreshCw, Download, MapPin, Warehouse, Package, ArrowLeft } from 'lucide-react'
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import { api } from '../api'
 import { formatNumber } from '../trxConfig'
@@ -186,6 +186,13 @@ export default function StockItemsPage({ sku, onNavigate }) {
           <h2>Report Stok per Item &amp; Lokasi</h2>
           <p>Lihat jumlah setiap barang dan di gudang / rak mana saja barang tersebut disimpan (real-time dari OLTP)</p>
         </div>
+        {!sku && (
+          <div className="topbar-actions">
+            <a className="btn btn-primary" href={api.exportStockItemsCsvUrl({ search, kode_warehouse: warehouse })} download="stok_per_item.csv">
+              <Download size={15} /> Export CSV
+            </a>
+          </div>
+        )}
       </div>
 
       <Alert onClose={() => setError('')} title="Kendala:">{error}</Alert>

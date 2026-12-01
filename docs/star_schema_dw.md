@@ -2,7 +2,7 @@
 
 Data Warehouse disimpan pada file DuckDB terpisah (`warehouse_dw.duckdb`) dengan arsitektur **ETLT**:
 1. Extract dari `clean.*` Data Lake -> Transformasi ringan (hitung turunan & hash perubahan) -> Load ke schema `stg.*` di DW.
-2. Transformasi akhir di DW: pembaruan dimensi **SCD Tipe 2** dan **SCD Tipe 6**, serta pengisian 5 **Fact Tables** dengan **as-of join** berdasarkan rentang tanggal efektif (`effective_from <= trx_timestamp < effective_to`), dengan fallback ke **Unknown Member (`-1`)**.
+2. Transformasi akhir di DW: pembaruan dimensi **SCD Tipe 2** dan **SCD Tipe 6**, serta pengisian **7 Fact Tables** (5 transaksi gudang utama + 2 fact operasional `fact_contract` & `fact_inspection`) dengan **as-of join** berdasarkan rentang tanggal efektif (`effective_from <= trx_timestamp < effective_to`), dengan fallback ke **Unknown Member (`-1`)**.
 
 ```mermaid
 erDiagram
@@ -41,6 +41,13 @@ erDiagram
     DIM_VEHICLE ||--o{ FACT_SHIPMENT : "vehicle_sk (SCD2)"
     DIM_DRIVER ||--o{ FACT_SHIPMENT : "driver_sk (SCD2)"
     DIM_EMPLOYEE ||--o{ FACT_SHIPMENT : "employee_sk (SCD2)"
+
+    DIM_DATE ||--o{ FACT_CONTRACT : "start_date_sk & end_date_sk"
+    DIM_WAREHOUSE ||--o{ FACT_CONTRACT : "warehouse_sk (SCD2)"
+    DIM_CUSTOMER ||--o{ FACT_CONTRACT : "customer_sk (SCD2)"
+
+    DIM_DATE ||--o{ FACT_INSPECTION : "date_sk"
+    DIM_WAREHOUSE ||--o{ FACT_INSPECTION : "warehouse_sk (SCD2)"
 
     DIM_DATE {
         int date_sk PK
@@ -205,6 +212,33 @@ erDiagram
         decimal qty_kirim
         decimal berat_kg
         decimal ongkos_kirim_alokasi
+    }
+    FACT_CONTRACT {
+        string source_contract_pk PK
+        int start_date_sk FK
+        int end_date_sk FK
+        bigint warehouse_sk FK
+        bigint customer_sk FK
+        string no_kontrak
+        string status_kontrak
+        int kapasitas_unit
+        int durasi_bulan
+        decimal tarif_bulanan
+        decimal total_nilai_kontrak
+    }
+    FACT_INSPECTION {
+        string source_inspection_pk PK
+        string source_header_pk
+        int date_sk FK
+        bigint warehouse_sk FK
+        string trx_type
+        string no_dokumen
+        string hasil
+        string hasil_otomatis
+        string diperiksa_oleh
+        int jumlah_item_diperiksa
+        int jumlah_item_tidak_sesuai
+        int is_sesuai
     }
 ```
 

@@ -3,7 +3,7 @@
 Digunakan untuk mendemonstrasikan:
 1. Incremental extraction berbasis updated_at & is_deleted.
 2. SCD Tipe 2 pada dim_supplier, dim_customer, dim_location, dim_employee.
-3. SCD Tipe 6 pada dim_product (perubahan harga/kategori).
+3. SCD Tipe 6 pada dim_product (perubahan berat_kg/kategori).
 4. As-of join transaksi baru ke versi dimensi terbaru.
 """
 

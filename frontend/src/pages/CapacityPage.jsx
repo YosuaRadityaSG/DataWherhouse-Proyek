@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { RefreshCw, Warehouse, Boxes, Gauge, AlertTriangle, FileSignature } from 'lucide-react'
+import { RefreshCw, Download, Warehouse, Boxes, Gauge, AlertTriangle, FileSignature } from 'lucide-react'
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts'
 import { api } from '../api'
 import { formatCurrency, formatNumber } from '../trxConfig'
@@ -55,6 +55,9 @@ export default function CapacityPage({ onNavigate }) {
           <button className="btn" onClick={() => load()} disabled={loading}>
             <RefreshCw size={15} className={loading ? 'spin' : ''} /> Refresh
           </button>
+          <a className="btn btn-primary" href={api.exportCapacityCsvUrl({ kode_warehouse: warehouse })} download="kapasitas_gudang.csv">
+            <Download size={15} /> Export CSV
+          </a>
         </div>
       </div>
 

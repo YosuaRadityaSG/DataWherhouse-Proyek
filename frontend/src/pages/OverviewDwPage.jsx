@@ -1,7 +1,18 @@
 import React, { useEffect, useState } from 'react'
 import { RefreshCw, Layers } from 'lucide-react'
 import { api } from '../api'
-import { formatCurrency, formatNumber } from '../trxConfig'
+import { formatNumber } from '../trxConfig'
+import { Alert, Kpi, EmptyRow } from '../ui'
+
+const FACT_CARDS = [
+  ['inbound', 'Fact Inbound'],
+  ['stock_opname', 'Fact Stock Opname'],
+  ['booking', 'Fact Booking'],
+  ['sorting', 'Fact Sorting'],
+  ['shipment', 'Fact Shipment'],
+  ['contract', 'Fact Kontrak Sewa'],
+  ['inspection', 'Fact Pemeriksaan'],
+]
 
 export default function OverviewDwPage({ onNavigate }) {
   const [overview, setOverview] = useState(null)
@@ -32,38 +43,36 @@ export default function OverviewDwPage({ onNavigate }) {
       <div className="topbar">
         <div>
           <h2>Ringkasan Data Warehouse (Star Schema &amp; SCD)</h2>
-          <p>Pantau volume Fact Tables serta pelacakan versi SCD Tipe 2 dan SCD Tipe 6 pada DuckDB DW</p>
+          <p>Pantau volume 7 Fact Tables serta pelacakan versi SCD Tipe 2 dan SCD Tipe 6 pada DuckDB DW</p>
         </div>
-        <button className="btn" onClick={loadOverview} disabled={loading}>
-          <RefreshCw size={15} /> Refresh
-        </button>
+        <div className="topbar-actions">
+          <button className="btn" onClick={loadOverview} disabled={loading}>
+            <RefreshCw size={15} className={loading ? 'spin' : ''} /> Refresh
+          </button>
+        </div>
       </div>
 
-      {error && <div className="alert err"><span>{error}</span></div>}
+      <Alert onClose={() => setError('')}>{error}</Alert>
 
       <div className="card-grid">
-        {[
-          ['inbound', 'Fact Inbound'],
-          ['stock_opname', 'Fact Stock Opname'],
-          ['booking', 'Fact Booking'],
-          ['sorting', 'Fact Sorting'],
-          ['shipment', 'Fact Shipment'],
-        ].map(([k, label]) => (
-          <div className="kpi-card" key={k} style={{ cursor: 'pointer' }} onClick={() => onNavigate(`report_${k}`)}>
-            <div className="kpi-label">{label}</div>
-            <div className="kpi-value">{formatNumber(facts[k] || 0)}</div>
-            <div className="kpi-sub">Klik untuk buka Report &rarr;</div>
-          </div>
+        {FACT_CARDS.map(([k, label]) => (
+          <Kpi
+            key={k}
+            label={label}
+            value={formatNumber(facts[k] || 0)}
+            sub="Klik untuk buka Report →"
+            onClick={() => onNavigate(`report_${k}`)}
+          />
         ))}
       </div>
 
       <div className="panel">
         <div className="panel-header">
-          <h3><Layers size={16} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />Riwayat SCD Tipe 6 — dim_product (Hybrid Type 1 + 2 + 3)</h3>
+          <h3><Layers size={16} /> Riwayat SCD Tipe 6 — dim_product (Hybrid Type 1 + 2 + 3)</h3>
         </div>
-        <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
+        <p className="muted" style={{ marginTop: 0 }}>
           Menampilkan barang titipan dengan &gt;1 versi historis setelah simulasi perubahan berat satuan / kategori:
-          <code>current_*</code> selalu ter-update ke nilai terbaru di semua versi, sedangkan <code>historical_*</code> dan <code>previous_*</code> melacak histori.
+          <code> current_*</code> selalu ter-update ke nilai terbaru di semua versi, sedangkan <code>historical_*</code> dan <code>previous_*</code> melacak histori.
         </p>
         <div className="table-wrap">
           <table>
@@ -74,9 +83,9 @@ export default function OverviewDwPage({ onNavigate }) {
                 <th>Nama Produk</th>
                 <th>Ver</th>
                 <th>Current?</th>
-                <th>Current Berat Kg (T1)</th>
-                <th>Historical Berat Kg (T2)</th>
-                <th>Previous Berat Kg (T3)</th>
+                <th className="num">Current Berat Kg (T1)</th>
+                <th className="num">Historical Berat Kg (T2)</th>
+                <th className="num">Previous Berat Kg (T3)</th>
                 <th>Current Kat</th>
                 <th>Historical Kat</th>
                 <th>Effective From</th>
@@ -85,11 +94,11 @@ export default function OverviewDwPage({ onNavigate }) {
             </thead>
             <tbody>
               {(overview?.scd6_product_versions || []).length === 0 ? (
-                <tr>
-                  <td colSpan={12} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
-                    Belum ada produk dengan &gt;1 versi. Jalankan Simulasi Perubahan Master lalu Jalankan ETL untuk melihat versi SCD Tipe 6.
-                  </td>
-                </tr>
+                <EmptyRow
+                  colSpan={12}
+                  loading={loading}
+                  text="Belum ada produk dengan >1 versi. Jalankan Simulasi Perubahan Master lalu Jalankan ETL untuk melihat versi SCD Tipe 6."
+                />
               ) : (
                 overview.scd6_product_versions.map((r) => (
                   <tr key={r.product_sk}>
@@ -98,9 +107,9 @@ export default function OverviewDwPage({ onNavigate }) {
                     <td>{r.nama_produk}</td>
                     <td>v{r.version}</td>
                     <td><span className={`badge ${r.is_current ? 'ok' : ''}`}>{r.is_current ? 'AKTIF' : 'HISTORIS'}</span></td>
-                    <td>{formatNumber(r.current_berat_kg)} Kg</td>
-                    <td>{formatNumber(r.historical_berat_kg)} Kg</td>
-                    <td>{r.previous_berat_kg ? `${formatNumber(r.previous_berat_kg)} Kg` : '-'}</td>
+                    <td className="num">{formatNumber(r.current_berat_kg)} Kg</td>
+                    <td className="num">{formatNumber(r.historical_berat_kg)} Kg</td>
+                    <td className="num">{r.previous_berat_kg ? `${formatNumber(r.previous_berat_kg)} Kg` : '-'}</td>
                     <td>{r.current_nama_kategori}</td>
                     <td>{r.historical_nama_kategori}</td>
                     <td>{new Date(r.effective_from).toLocaleString('id-ID')}</td>
@@ -122,7 +131,7 @@ export default function OverviewDwPage({ onNavigate }) {
             <div key={dim} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
               <strong style={{ display: 'block', marginBottom: 8 }}>{dim}</strong>
               {list.length === 0 ? (
-                <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>Belum ada perubahan (&gt;1 versi).</span>
+                <span className="muted" style={{ fontSize: 12 }}>Belum ada perubahan (&gt;1 versi).</span>
               ) : (
                 <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
                   {list.map((item) => (

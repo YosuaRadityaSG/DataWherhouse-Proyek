@@ -32,6 +32,9 @@ from backend.warehouse_service import (
     create_contract,
     create_product,
     delete_contract,
+    export_capacity_csv,
+    export_contracts_csv,
+    export_stock_items_csv,
     get_capacity_report,
     get_checks_overview,
     get_contract,
@@ -145,6 +148,16 @@ def api_update_product(sku: str, payload: ProductPayload) -> dict[str, Any]:
     return update_product(sku, payload.model_dump())
 
 
+@app.get("/api/stock/items/export.csv")
+def api_stock_items_export_csv(
+    search: str | None = Query(default=None),
+    kode_warehouse: str | None = Query(default=None),
+):
+    csv_content = export_stock_items_csv(search=search, kode_warehouse=kode_warehouse)
+    headers = {"Content-Disposition": 'attachment; filename="stok_per_item.csv"'}
+    return StreamingResponse(iter([csv_content]), media_type="text/csv", headers=headers)
+
+
 @app.get("/api/stock/items")
 def api_stock_items(
     search: str | None = Query(default=None),
@@ -158,9 +171,27 @@ def api_stock_item_detail(sku: str) -> dict[str, Any]:
     return get_stock_item_detail(sku)
 
 
+@app.get("/api/capacity/export.csv")
+def api_capacity_export_csv(kode_warehouse: str | None = Query(default=None)):
+    csv_content = export_capacity_csv(kode_warehouse=kode_warehouse)
+    headers = {"Content-Disposition": 'attachment; filename="kapasitas_gudang.csv"'}
+    return StreamingResponse(iter([csv_content]), media_type="text/csv", headers=headers)
+
+
 @app.get("/api/capacity")
 def api_capacity(kode_warehouse: str | None = Query(default=None)) -> dict[str, Any]:
     return get_capacity_report(kode_warehouse=kode_warehouse)
+
+
+@app.get("/api/contracts/export.csv")
+def api_contracts_export_csv(
+    search: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    kode_warehouse: str | None = Query(default=None),
+):
+    csv_content = export_contracts_csv(search=search, status=status, kode_warehouse=kode_warehouse)
+    headers = {"Content-Disposition": 'attachment; filename="kontrak_penyimpanan.csv"'}
+    return StreamingResponse(iter([csv_content]), media_type="text/csv", headers=headers)
 
 
 @app.get("/api/contracts")

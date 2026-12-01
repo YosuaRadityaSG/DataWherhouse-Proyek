@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react'
-import { RefreshCw, ShieldCheck, ShieldAlert, Wrench } from 'lucide-react'
+import { RefreshCw, ShieldCheck, ShieldAlert, Wrench, AlertTriangle } from 'lucide-react'
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid,
 } from 'recharts'
 import { api } from '../api'
+import { formatNumber } from '../trxConfig'
+import { Alert, Kpi, EmptyRow } from '../ui'
 
 export default function DataQualityPage() {
   const [data, setData] = useState(null)
@@ -43,62 +45,55 @@ export default function DataQualityPage() {
           <h2>Data Quality &amp; Audit Lake (Clean / Reject / Log)</h2>
           <p>Ringkasan data kotor yang ditemukan, berhasil diperbaiki ke layer clean, dan ditolak ke dq_rejects</p>
         </div>
-        <button className="btn" onClick={loadStatusOrReload => loadData()} disabled={loading}>
-          <RefreshCw size={15} /> Refresh
-        </button>
+        <div className="topbar-actions">
+          <button className="btn" onClick={loadData} disabled={loading}>
+            <RefreshCw size={15} className={loading ? 'spin' : ''} /> Refresh
+          </button>
+        </div>
       </div>
 
-      {error && (
-        <div className="alert err">
-          <span>{error}</span>
-          <button className="btn btn-sm" onClick={() => setError('')}>Tutup</button>
-        </div>
-      )}
+      <Alert onClose={() => setError('')}>{error}</Alert>
 
       <div className="card-grid">
-        <div className="kpi-card">
-          <div className="kpi-label">Total Baris Kotor Ditemukan</div>
-          <div className="kpi-value">{(summary.total_dirty_found || 0).toLocaleString('id-ID')}</div>
-          <div className="kpi-sub">Gabungan baris diperbaiki + ditolak</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Baris Diperbaiki (Masuk Clean)</div>
-          <div className="kpi-value" style={{ color: 'var(--success)' }}>
-            {(summary.total_fixed_rows || 0).toLocaleString('id-ID')}
-          </div>
-          <div className="kpi-sub">
-            <Wrench size={13} style={{ verticalAlign: 'text-bottom' }} /> {summary.total_fixed_attributes || 0} atribut dinormalisasi
-          </div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Baris Ditolak (dq_rejects)</div>
-          <div className="kpi-value" style={{ color: 'var(--danger)' }}>
-            {(summary.total_rejected_rows || 0).toLocaleString('id-ID')}
-          </div>
-          <div className="kpi-sub">
-            <ShieldAlert size={13} style={{ verticalAlign: 'text-bottom' }} /> Gagal validasi / duplikat / referensi fiktif
-          </div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Aturan Mapping Typo Aktif</div>
-          <div className="kpi-value">{(data?.typo_mappings || []).length}</div>
-          <div className="kpi-sub">
-            <ShieldCheck size={13} style={{ verticalAlign: 'text-bottom' }} /> Dari meta.dq_typo_mapping
-          </div>
-        </div>
+        <Kpi
+          icon={AlertTriangle}
+          label="Total Baris Kotor Ditemukan"
+          value={formatNumber(summary.total_dirty_found || 0)}
+          sub="Gabungan baris diperbaiki + ditolak"
+        />
+        <Kpi
+          icon={Wrench}
+          label="Baris Diperbaiki (Masuk Clean)"
+          value={formatNumber(summary.total_fixed_rows || 0)}
+          tone="ok"
+          sub={`${formatNumber(summary.total_fixed_attributes || 0)} atribut dinormalisasi`}
+        />
+        <Kpi
+          icon={ShieldAlert}
+          label="Baris Ditolak (dq_rejects)"
+          value={formatNumber(summary.total_rejected_rows || 0)}
+          tone="err"
+          sub="Gagal validasi / duplikat / referensi fiktif"
+        />
+        <Kpi
+          icon={ShieldCheck}
+          label="Aturan Mapping Typo Aktif"
+          value={formatNumber((data?.typo_mappings || []).length)}
+          sub="Dari meta.dq_typo_mapping"
+        />
       </div>
 
       <div className="chart-grid">
         <div className="panel">
           <div className="panel-header"><h3>Distribusi Penolakan (dq_rejects) per Rule</h3></div>
-          <div style={{ width: '100%', height: 240 }}>
+          <div className="chart-box" style={{ height: 240 }}>
             <ResponsiveContainer>
-              <BarChart data={data?.by_rule_rejects || []} layout="vertical" margin={{ left: 30, right: 20 }}>
+              <BarChart data={data?.by_rule_rejects || []} layout="vertical" margin={{ left: 20, right: 20 }}>
                 <CartesianGrid strokeDasharray="3 3" />
-                <XAxis type="number" />
+                <XAxis type="number" tick={{ fontSize: 11 }} />
                 <YAxis type="category" dataKey="rule_code" width={155} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="total" name="Baris Ditolak" fill="#dc2626" radius={[0, 4, 4, 0]} />
+                <Tooltip formatter={(v) => formatNumber(v)} />
+                <Bar isAnimationActive={false} dataKey="total" name="Baris Ditolak" fill="#dc2626" radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -106,14 +101,14 @@ export default function DataQualityPage() {
 
         <div className="panel">
           <div className="panel-header"><h3>Distribusi Perbaikan (Clean Layer) per Rule</h3></div>
-          <div style={{ width: '100%', height: 240 }}>
+          <div className="chart-box" style={{ height: 240 }}>
             <ResponsiveContainer>
-              <BarChart data={data?.by_rule_fixed || []} layout="vertical" margin={{ left: 30, right: 20 }}>
+              <BarChart data={data?.by_rule_fixed || []} layout="vertical" margin={{ left: 20, right: 20 }}>
                 <CartesianGrid strokeDasharray="3 3" />
-                <XAxis type="number" />
+                <XAxis type="number" tick={{ fontSize: 11 }} />
                 <YAxis type="category" dataKey="rule_code" width={155} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="total" name="Atribut Diperbaiki" fill="#059669" radius={[0, 4, 4, 0]} />
+                <Tooltip formatter={(v) => formatNumber(v)} />
+                <Bar isAnimationActive={false} dataKey="total" name="Atribut Diperbaiki" fill="#059669" radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -121,21 +116,19 @@ export default function DataQualityPage() {
       </div>
 
       <div className="panel">
-        <div className="panel-header">
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button className={`btn btn-sm ${tab === 'rejects' ? 'btn-primary' : ''}`} onClick={() => setTab('rejects')}>
-              Baris Ditolak (dq_rejects)
-            </button>
-            <button className={`btn btn-sm ${tab === 'fixed' ? 'btn-primary' : ''}`} onClick={() => setTab('fixed')}>
-              Log Perbaikan Atribut (dq_dirty_events)
-            </button>
-            <button className={`btn btn-sm ${tab === 'dq_log' ? 'btn-primary' : ''}`} onClick={() => setTab('dq_log')}>
-              Audit Aturan DQ (dq_log)
-            </button>
-            <button className={`btn btn-sm ${tab === 'mapping' ? 'btn-primary' : ''}`} onClick={() => setTab('mapping')}>
-              Tabel Mapping Typo (dq_typo_mapping)
-            </button>
-          </div>
+        <div className="tabs">
+          <button className={`tab ${tab === 'rejects' ? 'active' : ''}`} onClick={() => setTab('rejects')}>
+            Baris Ditolak (dq_rejects)
+          </button>
+          <button className={`tab ${tab === 'fixed' ? 'active' : ''}`} onClick={() => setTab('fixed')}>
+            Log Perbaikan Atribut (dq_dirty_events)
+          </button>
+          <button className={`tab ${tab === 'dq_log' ? 'active' : ''}`} onClick={() => setTab('dq_log')}>
+            Audit Aturan DQ (dq_log)
+          </button>
+          <button className={`tab ${tab === 'mapping' ? 'active' : ''}`} onClick={() => setTab('mapping')}>
+            Tabel Mapping Typo (dq_typo_mapping)
+          </button>
         </div>
 
         {tab === 'rejects' && (
@@ -178,7 +171,7 @@ export default function DataQualityPage() {
                 </thead>
                 <tbody>
                   {(data?.rejects || []).length === 0 ? (
-                    <tr><td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>Tidak ada baris ditolak.</td></tr>
+                    <EmptyRow colSpan={6} loading={loading} text="Tidak ada baris ditolak." />
                   ) : (
                     data.rejects.map((r) => (
                       <tr key={r.reject_id}>
@@ -210,15 +203,19 @@ export default function DataQualityPage() {
                 </tr>
               </thead>
               <tbody>
-                {(data?.dirty_events || []).map((e) => (
-                  <tr key={e.event_id}>
-                    <td><strong>{e.source_table}</strong></td>
-                    <td>{e.column_name}</td>
-                    <td><span className="badge ok">{e.rule_code}</span></td>
-                    <td><code style={{ color: 'var(--danger)' }}>{e.dirty_value}</code></td>
-                    <td><code style={{ color: 'var(--success)' }}>{e.clean_value}</code></td>
-                  </tr>
-                ))}
+                {(data?.dirty_events || []).length === 0 ? (
+                  <EmptyRow colSpan={5} loading={loading} text="Belum ada log perbaikan atribut." />
+                ) : (
+                  data.dirty_events.map((e) => (
+                    <tr key={e.event_id}>
+                      <td><strong>{e.source_table}</strong></td>
+                      <td>{e.column_name}</td>
+                      <td><span className="badge ok">{e.rule_code}</span></td>
+                      <td><code style={{ color: 'var(--danger)' }}>{e.dirty_value}</code></td>
+                      <td><code style={{ color: 'var(--success)' }}>{e.clean_value}</code></td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -234,20 +231,24 @@ export default function DataQualityPage() {
                   <th>Rule Code</th>
                   <th>Kategori</th>
                   <th>Deskripsi Aturan</th>
-                  <th>Jumlah Terdampak</th>
+                  <th className="num">Jumlah Terdampak</th>
                 </tr>
               </thead>
               <tbody>
-                {(data?.dq_logs || []).map((l) => (
-                  <tr key={l.log_id}>
-                    <td><code>{l.batch_id}</code></td>
-                    <td>{l.table_name}</td>
-                    <td><strong>{l.rule_code}</strong></td>
-                    <td><span className={`badge ${l.rule_category === 'CLEANED' ? 'ok' : 'err'}`}>{l.rule_category}</span></td>
-                    <td>{l.rule_description}</td>
-                    <td>{l.affected_rows}</td>
-                  </tr>
-                ))}
+                {(data?.dq_logs || []).length === 0 ? (
+                  <EmptyRow colSpan={6} loading={loading} text="Belum ada log aturan DQ." />
+                ) : (
+                  data.dq_logs.map((l) => (
+                    <tr key={l.log_id}>
+                      <td><code>{l.batch_id}</code></td>
+                      <td>{l.table_name}</td>
+                      <td><strong>{l.rule_code}</strong></td>
+                      <td><span className={`badge ${l.rule_category === 'CLEANED' ? 'ok' : 'err'}`}>{l.rule_category}</span></td>
+                      <td>{l.rule_description}</td>
+                      <td className="num">{formatNumber(l.affected_rows)}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -265,14 +266,18 @@ export default function DataQualityPage() {
                 </tr>
               </thead>
               <tbody>
-                {(data?.typo_mappings || []).map((m) => (
-                  <tr key={m.mapping_id}>
-                    <td>{m.mapping_id}</td>
-                    <td><span className="badge">{m.domain}</span></td>
-                    <td><code>{m.dirty_value}</code></td>
-                    <td><strong>{m.clean_value}</strong></td>
-                  </tr>
-                ))}
+                {(data?.typo_mappings || []).length === 0 ? (
+                  <EmptyRow colSpan={4} loading={loading} text="Belum ada aturan mapping typo." />
+                ) : (
+                  data.typo_mappings.map((m) => (
+                    <tr key={m.mapping_id}>
+                      <td>{m.mapping_id}</td>
+                      <td><span className="badge">{m.domain}</span></td>
+                      <td><code>{m.dirty_value}</code></td>
+                      <td><strong>{m.clean_value}</strong></td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

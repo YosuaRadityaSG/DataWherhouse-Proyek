@@ -308,3 +308,48 @@ def test_check_submit_and_status_in_transaction_list(client):
 
     assert client.post(f"/api/transactions/shipment/{target['id']}/check", json={"hasil": "OK", "diperiksa_oleh": "Budi"}).status_code == 422
     assert client.get("/api/transactions/shipment/bukan-uuid/check").status_code == 400
+
+
+def test_operational_csv_exports_and_saved_inbound_capacity_warning(client):
+    # Export CSV untuk kapasitas, stok per item, dan kontrak
+    csv_cap = client.get("/api/capacity/export.csv", params={"kode_warehouse": "WH-JKT-01"})
+    assert csv_cap.status_code == 200 and "text/csv" in csv_cap.headers["content-type"]
+    assert "kode_lokasi" in csv_cap.text and "LOC-JKT-" in csv_cap.text
+
+    csv_stk = client.get("/api/stock/items/export.csv")
+    assert csv_stk.status_code == 200 and "text/csv" in csv_stk.headers["content-type"]
+    assert "sku" in csv_stk.text and "SKU-0001" in csv_stk.text
+
+    cust = client.masters["master_customer"][0]["kode_customer"]
+    created_ktr = client.post(
+        "/api/contracts",
+        json={"kode_customer": cust, "kode_warehouse": "WH-JKT-01", "tanggal_mulai": "2026-01-01", "durasi_bulan": 3, "kapasitas_unit": 1000},
+    )
+    assert created_ktr.status_code == 201
+    csv_ktr = client.get("/api/contracts/export.csv")
+    assert csv_ktr.status_code == 200 and "text/csv" in csv_ktr.headers["content-type"]
+    assert "no_kontrak" in csv_ktr.text and created_ktr.json()["no_kontrak"] in csv_ktr.text
+
+    # Cek inbound tersimpan yang melebihi kapasitas rak tetap memunculkan WARN KAPASITAS
+    loc = next(l for l in client.masters["master_lokasi"] if l["kode_warehouse"] == "WH-JKT-01")
+    over_qty = int(loc["kapasitas_unit"]) + 500
+    inb = client.post(
+        "/api/transactions/inbound",
+        json={
+            "header": {
+                "no_dokumen": "INB-OVERCAP-001",
+                "tanggal_inbound": "2026-11-24",
+                "kode_warehouse": "WH-JKT-01",
+                "kode_supplier": client.masters["master_supplier"][0]["kode_supplier"],
+                "status_dokumen": "DITERIMA",
+            },
+            "details": [
+                {"sku": "SKU-0001", "kode_lokasi": loc["kode_lokasi"], "qty": str(over_qty), "satuan": "PCS", "kondisi_barang": "BAIK"}
+            ],
+        },
+    )
+    assert inb.status_code == 201
+    chk = client.get(f"/api/transactions/inbound/{inb.json()['header']['id']}/check")
+    assert chk.status_code == 200
+    kap_chk = next(c for c in chk.json()["items"][0]["checks"] if c["kode"] == "KAPASITAS")
+    assert kap_chk["status"] == "WARN" and "melebihi kapasitas" in kap_chk["pesan"]

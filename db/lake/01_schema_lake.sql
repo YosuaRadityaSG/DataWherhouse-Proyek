@@ -421,6 +421,45 @@ CREATE TABLE IF NOT EXISTS raw.trx_shipment_detail (
     is_deleted BOOLEAN
 );
 
+-- RAW OPERASIONAL (KONTRAK PENYIMPANAN & PEMERIKSAAN BARANG)
+CREATE TABLE IF NOT EXISTS raw.kontrak_penyimpanan (
+    _source_pk VARCHAR PRIMARY KEY,
+    _batch_id VARCHAR NOT NULL,
+    _ingested_at TIMESTAMPTZ NOT NULL,
+    id VARCHAR,
+    no_kontrak VARCHAR,
+    kode_customer VARCHAR,
+    kode_warehouse VARCHAR,
+    tanggal_mulai VARCHAR,
+    tanggal_selesai VARCHAR,
+    tarif_bulanan VARCHAR,
+    kapasitas_unit VARCHAR,
+    status_kontrak VARCHAR,
+    catatan VARCHAR,
+    created_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ,
+    is_deleted BOOLEAN
+);
+
+CREATE TABLE IF NOT EXISTS raw.trx_pemeriksaan (
+    _source_pk VARCHAR PRIMARY KEY,
+    _batch_id VARCHAR NOT NULL,
+    _ingested_at TIMESTAMPTZ NOT NULL,
+    id VARCHAR,
+    trx_type VARCHAR,
+    header_id VARCHAR,
+    no_dokumen VARCHAR,
+    hasil VARCHAR,
+    hasil_otomatis VARCHAR,
+    diperiksa_oleh VARCHAR,
+    catatan VARCHAR,
+    detail_json VARCHAR,
+    diperiksa_at VARCHAR,
+    created_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ,
+    is_deleted BOOLEAN
+);
+
 -- =============================================================================
 -- BAGIAN C: LAYER CLEAN (Tipe data kuat, tervalidasi, bebas duplikat)
 -- =============================================================================
@@ -737,6 +776,49 @@ CREATE TABLE IF NOT EXISTS clean.trx_shipment_detail (
     qty_kirim DECIMAL(15,2) NOT NULL,
     satuan VARCHAR NOT NULL,
     berat_kg DECIMAL(12,3) NOT NULL,
+    is_dirty_fixed BOOLEAN NOT NULL DEFAULT FALSE,
+    dirty_flags VARCHAR,
+    source_updated_at TIMESTAMPTZ NOT NULL
+);
+
+-- CLEAN OPERASIONAL (KONTRAK PENYIMPANAN & PEMERIKSAAN BARANG)
+CREATE TABLE IF NOT EXISTS clean.kontrak_penyimpanan (
+    _source_pk VARCHAR PRIMARY KEY,
+    _batch_id VARCHAR NOT NULL,
+    _cleaned_at TIMESTAMPTZ NOT NULL,
+    no_kontrak VARCHAR NOT NULL,
+    kode_customer VARCHAR NOT NULL,
+    kode_warehouse VARCHAR NOT NULL,
+    tanggal_mulai DATE NOT NULL,
+    tanggal_selesai DATE NOT NULL,
+    trx_timestamp TIMESTAMPTZ NOT NULL,
+    tarif_bulanan DECIMAL(16,2) NOT NULL,
+    kapasitas_unit INTEGER NOT NULL,
+    durasi_bulan INTEGER NOT NULL,
+    total_nilai_kontrak DECIMAL(18,2) NOT NULL,
+    status_kontrak VARCHAR NOT NULL,
+    catatan VARCHAR,
+    is_dirty_fixed BOOLEAN NOT NULL DEFAULT FALSE,
+    dirty_flags VARCHAR,
+    source_updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clean.trx_pemeriksaan (
+    _source_pk VARCHAR PRIMARY KEY,
+    _batch_id VARCHAR NOT NULL,
+    _cleaned_at TIMESTAMPTZ NOT NULL,
+    trx_type VARCHAR NOT NULL,
+    header_id VARCHAR NOT NULL,
+    no_dokumen VARCHAR NOT NULL,
+    kode_warehouse VARCHAR,
+    tanggal_periksa DATE NOT NULL,
+    trx_timestamp TIMESTAMPTZ NOT NULL,
+    hasil VARCHAR NOT NULL,
+    hasil_otomatis VARCHAR NOT NULL,
+    diperiksa_oleh VARCHAR NOT NULL,
+    catatan VARCHAR,
+    jumlah_item_diperiksa INTEGER NOT NULL,
+    jumlah_item_tidak_sesuai INTEGER NOT NULL,
     is_dirty_fixed BOOLEAN NOT NULL DEFAULT FALSE,
     dirty_flags VARCHAR,
     source_updated_at TIMESTAMPTZ NOT NULL

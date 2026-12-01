@@ -4,10 +4,14 @@ import {
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid,
 } from 'recharts'
 import { api } from '../api'
-import { TRX_META, formatCurrency, formatNumber } from '../trxConfig'
+import { REPORT_META, TRX_META, formatCurrency, formatNumber } from '../trxConfig'
+import { Alert, Kpi, EmptyRow } from '../ui'
+
+const HIDDEN_COLS = new Set(['source_detail_pk', 'source_contract_pk', 'source_inspection_pk'])
 
 export default function ReportPage({ trxType }) {
-  const meta = TRX_META[trxType]
+  const meta = REPORT_META[trxType] || TRX_META[trxType]
+  const hasProduct = meta?.hasProduct !== false
   const [filtersMeta, setFiltersMeta] = useState({ warehouses: [], products: [] })
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
@@ -38,7 +42,7 @@ export default function ReportPage({ trxType }) {
         start_date: custom.startDate !== undefined ? custom.startDate : startDate,
         end_date: custom.endDate !== undefined ? custom.endDate : endDate,
         kode_warehouse: custom.kodeWarehouse !== undefined ? custom.kodeWarehouse : kodeWarehouse,
-        sku: custom.sku !== undefined ? custom.sku : sku,
+        sku: hasProduct ? (custom.sku !== undefined ? custom.sku : sku) : '',
         search: custom.search !== undefined ? custom.search : search,
         limit,
         offset: pageIdx * limit,
@@ -58,7 +62,8 @@ export default function ReportPage({ trxType }) {
 
   useEffect(() => {
     setPage(0)
-    loadReport(0)
+    if (!hasProduct) setSku('')
+    loadReport(0, !hasProduct ? { sku: '' } : {})
   }, [trxType])
 
   const handleReset = () => {
@@ -75,15 +80,35 @@ export default function ReportPage({ trxType }) {
     start_date: startDate,
     end_date: endDate,
     kode_warehouse: kodeWarehouse,
-    sku,
+    sku: hasProduct ? sku : '',
     search,
   })
 
   const kpi = report?.kpi || { total_dokumen: 0, total_item: 0, total_qty: 0, total_nilai: 0 }
-  const cols = (report?.columns || []).filter((c) => c !== 'source_detail_pk')
+  const cols = (report?.columns || []).filter((c) => !HIDDEN_COLS.has(c))
   const fullTrend = report?.trend_series || []
   const trendLimited = !startDate && !endDate && fullTrend.length > 24
   const trend = trendLimited ? fullTrend.slice(-24) : fullTrend
+
+  const isContract = trxType === 'contract'
+  const chartKey = isContract ? 'total_nilai' : 'total_qty'
+  const chartLabel = isContract ? 'Nilai Kontrak' : (meta.qtyLabel || 'Total Qty')
+  const fmtChartVal = (v) => (isContract ? formatCurrency(v) : formatNumber(v))
+  const metricUnit = meta.metricUnit ?? 'Kg'
+
+  const formatCell = (col, val) => {
+    if (col.includes('ongkos') || col.includes('tarif') || col.includes('nilai')) return formatCurrency(val)
+    if (
+      col.includes('qty') ||
+      col.includes('berat') ||
+      col.includes('kapasitas') ||
+      col.includes('durasi') ||
+      col.includes('jumlah_item')
+    ) {
+      return formatNumber(val)
+    }
+    return String(val ?? '-')
+  }
 
   return (
     <div>
@@ -92,16 +117,14 @@ export default function ReportPage({ trxType }) {
           <h2>Report DW: {meta.label}</h2>
           <p>Sumber data: <strong>DuckDB Data Warehouse (Star Schema)</strong> — tidak menyentuh OLTP</p>
         </div>
-        <a className="btn btn-primary" href={csvUrl} download={`report_${trxType}.csv`}>
-          <Download size={16} /> Export CSV
-        </a>
+        <div className="topbar-actions">
+          <a className="btn btn-primary" href={csvUrl} download={`report_${trxType}.csv`}>
+            <Download size={16} /> Export CSV
+          </a>
+        </div>
       </div>
 
-      {error && (
-        <div className="alert err">
-          <span>{error}</span>
-        </div>
-      )}
+      <Alert onClose={() => setError('')}>{error}</Alert>
 
       <div className="panel">
         <div className="filters-row">
@@ -124,20 +147,27 @@ export default function ReportPage({ trxType }) {
               ))}
             </select>
           </div>
-          <div className="field" style={{ minWidth: 210 }}>
-            <label>Produk (SKU)</label>
-            <select value={sku} onChange={(e) => setSku(e.target.value)}>
-              <option value="">Semua Produk</option>
-              {filtersMeta.products.map((p) => (
-                <option key={p.sku} value={p.sku}>
-                  {p.sku} — {p.nama_produk}
-                </option>
-              ))}
-            </select>
-          </div>
+          {hasProduct && (
+            <div className="field" style={{ minWidth: 210 }}>
+              <label>Produk (SKU)</label>
+              <select value={sku} onChange={(e) => setSku(e.target.value)}>
+                <option value="">Semua Produk</option>
+                {filtersMeta.products.map((p) => (
+                  <option key={p.sku} value={p.sku}>
+                    {p.sku} — {p.nama_produk}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="field grow">
-            <label>Cari No. Dokumen / Produk</label>
-            <input type="text" value={search} placeholder="Cari..." onChange={(e) => setSearch(e.target.value)} />
+            <label>Pencarian</label>
+            <input
+              type="text"
+              value={search}
+              placeholder={meta.searchPlaceholder || 'Cari No. Dokumen / Produk...'}
+              onChange={(e) => setSearch(e.target.value)}
+            />
           </div>
           <button className="btn btn-primary" onClick={() => { setPage(0); loadReport(0) }} disabled={loading}>
             <Search size={15} /> Terapkan
@@ -149,24 +179,14 @@ export default function ReportPage({ trxType }) {
       </div>
 
       <div className="card-grid">
-        <div className="kpi-card">
-          <div className="kpi-label">Total Dokumen</div>
-          <div className="kpi-value">{formatNumber(kpi.total_dokumen)}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Total Baris Detail (Fact)</div>
-          <div className="kpi-value">{formatNumber(kpi.total_item)}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Total Qty</div>
-          <div className="kpi-value">{formatNumber(kpi.total_qty)}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">{meta.metricLabel}</div>
-          <div className="kpi-value">
-            {meta.isCurrency ? formatCurrency(kpi.total_nilai) : `${formatNumber(kpi.total_nilai)} Kg`}
-          </div>
-        </div>
+        <Kpi label="Total Dokumen" value={formatNumber(kpi.total_dokumen)} />
+        <Kpi label="Total Baris Fact" value={formatNumber(kpi.total_item)} />
+        <Kpi label={meta.qtyLabel || 'Total Qty'} value={formatNumber(kpi.total_qty)} />
+        <Kpi
+          label={meta.metricLabel}
+          value={meta.isCurrency ? formatCurrency(kpi.total_nilai) : `${formatNumber(kpi.total_nilai)} ${metricUnit}`}
+          small={meta.isCurrency}
+        />
       </div>
 
       <div className="chart-grid">
@@ -180,9 +200,9 @@ export default function ReportPage({ trxType }) {
               <AreaChart data={trend} margin={{ right: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" />
                 <XAxis dataKey="periode" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(v)} width={64} />
-                <Tooltip formatter={(v) => formatNumber(v)} />
-                <Area isAnimationActive={false} type="monotone" dataKey="total_qty" name="Total Qty" stroke="#1d4ed8" fill="#bfdbfe" />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(v)} width={76} />
+                <Tooltip formatter={fmtChartVal} />
+                <Area isAnimationActive={false} type="monotone" dataKey={chartKey} name={chartLabel} stroke="#1d4ed8" fill="#bfdbfe" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -195,9 +215,9 @@ export default function ReportPage({ trxType }) {
               <BarChart data={report?.by_warehouse || []}>
                 <CartesianGrid strokeDasharray="3 3" />
                 <XAxis dataKey="kode_warehouse" tick={{ fontSize: 11 }} interval={0} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(v)} width={64} />
-                <Tooltip formatter={(v) => formatNumber(v)} />
-                <Bar isAnimationActive={false} dataKey="total_qty" name="Total Qty" fill="#0f766e" radius={[4, 4, 0, 0]} />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(v)} width={76} />
+                <Tooltip formatter={fmtChartVal} />
+                <Bar isAnimationActive={false} dataKey={chartKey} name={chartLabel} fill="#0f766e" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -205,15 +225,17 @@ export default function ReportPage({ trxType }) {
       </div>
 
       <div className="panel">
-        <div className="panel-header"><h3>Top 8 Produk Berdasarkan Berat / Volume Titipan</h3></div>
+        <div className="panel-header">
+          <h3>{meta.topChartTitle || 'Top 8 Produk Berdasarkan Berat / Volume Titipan'}</h3>
+        </div>
         <div className="chart-box" style={{ height: 280 }}>
           <ResponsiveContainer>
             <BarChart data={report?.top_products || []} layout="vertical" margin={{ left: 30, right: 20 }}>
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(v)} />
-              <YAxis type="category" dataKey="sku" width={90} tick={{ fontSize: 11 }} />
-              <Tooltip formatter={(v) => formatNumber(v)} />
-              <Bar isAnimationActive={false} dataKey="total_qty" name="Total Qty" fill="#2563eb" radius={[0, 4, 4, 0]} />
+              <YAxis type="category" dataKey="sku" width={100} tick={{ fontSize: 11 }} />
+              <Tooltip formatter={fmtChartVal} />
+              <Bar isAnimationActive={false} dataKey={chartKey} name={chartLabel} fill="#2563eb" radius={[0, 4, 4, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -222,7 +244,7 @@ export default function ReportPage({ trxType }) {
       <div className="panel">
         <div className="panel-header">
           <h3>Tabel Detail Star Schema DW</h3>
-          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+          <span className="muted" style={{ fontSize: 12 }}>
             Total baris sesuai filter: {formatNumber(report?.total_rows || 0)}
           </span>
         </div>
@@ -237,22 +259,16 @@ export default function ReportPage({ trxType }) {
             </thead>
             <tbody>
               {(report?.rows || []).length === 0 ? (
-                <tr>
-                  <td colSpan={Math.max(1, cols.length)} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 24 }}>
-                    {loading ? 'Memuat data dari DuckDB Data Warehouse...' : 'Belum ada data di DW (jalankan ETL terlebih dahulu).'}
-                  </td>
-                </tr>
+                <EmptyRow
+                  colSpan={Math.max(1, cols.length)}
+                  loading={loading}
+                  text="Belum ada data di DW (jalankan ETL terlebih dahulu)."
+                />
               ) : (
-                report.rows.map((r) => (
-                  <tr key={r.source_detail_pk}>
+                report.rows.map((r, idx) => (
+                  <tr key={r.source_detail_pk || r.source_contract_pk || r.source_inspection_pk || idx}>
                     {cols.map((c) => (
-                      <td key={c}>
-                        {c.includes('ongkos')
-                          ? formatCurrency(r[c])
-                          : c.includes('qty') || c.includes('berat')
-                            ? formatNumber(r[c])
-                            : String(r[c] ?? '-')}
-                      </td>
+                      <td key={c}>{formatCell(c, r[c])}</td>
                     ))}
                   </tr>
                 ))
@@ -263,7 +279,7 @@ export default function ReportPage({ trxType }) {
 
         <div className="pagination">
           <span>Halaman {page + 1} (maks {limit} baris/halaman)</span>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="btn-group">
             <button className="btn btn-sm" disabled={page === 0} onClick={() => { const p = page - 1; setPage(p); loadReport(p) }}>
               Sebelumnya
             </button>

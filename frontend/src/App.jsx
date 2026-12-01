@@ -47,6 +47,8 @@ const NAV_GROUPS = [
       { id: 'report_booking', label: 'Report Booking', icon: BarChart3 },
       { id: 'report_sorting', label: 'Report Sorting', icon: BarChart3 },
       { id: 'report_shipment', label: 'Report Shipment', icon: BarChart3 },
+      { id: 'report_contract', label: 'Report Kontrak Sewa', icon: BarChart3 },
+      { id: 'report_inspection', label: 'Report Pengecekan', icon: BarChart3 },
     ],
   },
   {

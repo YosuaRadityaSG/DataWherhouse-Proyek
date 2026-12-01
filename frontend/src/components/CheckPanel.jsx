@@ -158,7 +158,16 @@ export default function CheckModal({ trxType, headerId, label, onClose, onSaved 
                         <td>{it.sku}<div className="muted" style={{ fontSize: 12 }}>{it.kode_lokasi}</div></td>
                         <td>{String(it.qty ?? '-')}</td>
                         <td style={{ width: 120 }}>
-                          <input value={l.qty_diperiksa ?? ''} onChange={(e) => upd({ qty_diperiksa: e.target.value, sesuai: Number(e.target.value) === Number(it.qty) || e.target.value.trim() === String(it.qty ?? '').trim() })} />
+                          <input
+                            value={l.qty_diperiksa ?? ''}
+                            onChange={(e) => {
+                              const raw = e.target.value
+                              const trimmed = raw.trim()
+                              const qtyStr = String(it.qty ?? '').trim()
+                              const sameNum = trimmed !== '' && qtyStr !== '' && !Number.isNaN(Number(trimmed)) && !Number.isNaN(Number(qtyStr)) && Number(trimmed) === Number(qtyStr)
+                              upd({ qty_diperiksa: raw, sesuai: sameNum || (trimmed !== '' && trimmed === qtyStr) })
+                            }}
+                          />
                         </td>
                         <td>
                           <label className="toggle">

@@ -79,6 +79,7 @@ def _stage_from_lake_to_dw(dw_conn: duckdb.DuckDBPyConnection, batch_id: str) ->
         "stg.dim_vehicle_src", "stg.dim_driver_src",
         "stg.fact_inbound_src", "stg.fact_stock_opname_src", "stg.fact_booking_src",
         "stg.fact_sorting_src", "stg.fact_shipment_src",
+        "stg.fact_contract_src", "stg.fact_inspection_src",
     ]
     for tbl in stg_tables:
         dw_conn.execute(f"DELETE FROM {tbl}")
@@ -256,6 +257,36 @@ def _stage_from_lake_to_dw(dw_conn: duckdb.DuckDBPyConnection, batch_id: str) ->
         FROM lake_db.clean.trx_shipment_detail d
         JOIN lake_db.clean.trx_shipment_header h ON d.header_id = h._source_pk
         JOIN det_counts dc ON d.header_id = dc.header_id
+        """,
+        [batch_id],
+    )
+
+    # Load 2 Fact Operasional Staging (Kontrak Penyimpanan & Pemeriksaan Barang)
+    dw_conn.execute(
+        """
+        INSERT INTO stg.fact_contract_src
+        SELECT
+            _source_pk,
+            CAST(strftime(tanggal_mulai, '%Y%m%d') AS INTEGER),
+            CAST(strftime(tanggal_selesai, '%Y%m%d') AS INTEGER),
+            kode_warehouse, kode_customer, no_kontrak, status_kontrak, catatan,
+            trx_timestamp, kapasitas_unit, durasi_bulan, tarif_bulanan, total_nilai_kontrak, ?
+        FROM lake_db.clean.kontrak_penyimpanan
+        """,
+        [batch_id],
+    )
+
+    dw_conn.execute(
+        """
+        INSERT INTO stg.fact_inspection_src
+        SELECT
+            _source_pk, header_id,
+            CAST(strftime(tanggal_periksa, '%Y%m%d') AS INTEGER),
+            COALESCE(kode_warehouse, 'UNKNOWN'),
+            trx_type, no_dokumen, hasil, hasil_otomatis, diperiksa_oleh, catatan,
+            trx_timestamp, jumlah_item_diperiksa, jumlah_item_tidak_sesuai,
+            CASE WHEN hasil = 'SESUAI' THEN 1 ELSE 0 END, ?
+        FROM lake_db.clean.trx_pemeriksaan
         """,
         [batch_id],
     )
@@ -453,6 +484,18 @@ def _load_facts_as_of(dw_conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
             WHERE source_detail_pk NOT IN (SELECT source_detail_pk FROM stg.fact_{trx_type}_src)
             """
         )
+    dw_conn.execute(
+        """
+        DELETE FROM dw.fact_contract
+        WHERE source_contract_pk NOT IN (SELECT source_contract_pk FROM stg.fact_contract_src)
+        """
+    )
+    dw_conn.execute(
+        """
+        DELETE FROM dw.fact_inspection
+        WHERE source_inspection_pk NOT IN (SELECT source_inspection_pk FROM stg.fact_inspection_src)
+        """
+    )
 
     # 1. fact_inbound
     dw_conn.execute(
@@ -623,8 +666,55 @@ def _load_facts_as_of(dw_conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
         [loaded_at],
     )
 
+    # 6. fact_contract (Kontrak Penyimpanan)
+    dw_conn.execute(
+        """
+        INSERT OR REPLACE INTO dw.fact_contract
+        SELECT
+            f.source_contract_pk,
+            COALESCE(sd.date_sk, -1),
+            COALESCE(ed.date_sk, -1),
+            COALESCE(w.warehouse_sk, -1),
+            COALESCE(c.customer_sk, -1),
+            f.no_kontrak, f.status_kontrak, f.catatan,
+            f.trx_timestamp, f.kapasitas_unit, f.durasi_bulan, f.tarif_bulanan, f.total_nilai_kontrak,
+            f._batch_id, ?
+        FROM stg.fact_contract_src f
+        LEFT JOIN dw.dim_date sd ON sd.date_sk = f.start_date_sk
+        LEFT JOIN dw.dim_date ed ON ed.date_sk = f.end_date_sk
+        LEFT JOIN dw.dim_warehouse w ON w.kode_warehouse = f.kode_warehouse AND w.warehouse_sk > 0
+            AND f.trx_timestamp >= w.effective_from AND f.trx_timestamp < w.effective_to
+        LEFT JOIN dw.dim_customer c ON c.kode_customer = f.kode_customer AND c.customer_sk > 0
+            AND f.trx_timestamp >= c.effective_from AND f.trx_timestamp < c.effective_to
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY f.source_contract_pk ORDER BY c.version DESC, w.version DESC) = 1
+        """,
+        [loaded_at],
+    )
+
+    # 7. fact_inspection (Pemeriksaan Barang per Transaksi)
+    dw_conn.execute(
+        """
+        INSERT OR REPLACE INTO dw.fact_inspection
+        SELECT
+            f.source_inspection_pk, f.source_header_pk,
+            COALESCE(dd.date_sk, -1),
+            COALESCE(w.warehouse_sk, -1),
+            f.trx_type, f.no_dokumen, f.hasil, f.hasil_otomatis, f.diperiksa_oleh, f.catatan,
+            f.trx_timestamp, f.jumlah_item_diperiksa, f.jumlah_item_tidak_sesuai, f.is_sesuai,
+            f._batch_id, ?
+        FROM stg.fact_inspection_src f
+        LEFT JOIN dw.dim_date dd ON dd.date_sk = f.date_sk
+        LEFT JOIN dw.dim_warehouse w ON w.kode_warehouse = f.kode_warehouse AND w.warehouse_sk > 0
+            AND f.trx_timestamp >= w.effective_from AND f.trx_timestamp < w.effective_to
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY f.source_inspection_pk ORDER BY w.version DESC) = 1
+        """,
+        [loaded_at],
+    )
+
     for trx_type in TRANSACTION_TYPES:
         fact_counts[trx_type] = dw_conn.execute(f"SELECT COUNT(*) FROM dw.fact_{trx_type}").fetchone()[0]
+    fact_counts["contract"] = dw_conn.execute("SELECT COUNT(*) FROM dw.fact_contract").fetchone()[0]
+    fact_counts["inspection"] = dw_conn.execute("SELECT COUNT(*) FROM dw.fact_inspection").fetchone()[0]
 
     return fact_counts
 

@@ -1,7 +1,7 @@
 # Diagram ERD OLTP (CockroachDB)
 
-Sistem OLTP pada CockroachDB terdiri atas **9 tabel master** dan **10 tabel transaksi (5 Header + 5 Detail)**.
-Seluruh tabel memiliki kolom `created_at`, `updated_at`, dan `is_deleted` untuk penarikan **incremental + soft delete**.
+Sistem OLTP pada CockroachDB terdiri atas **21 tabel**: **9 tabel master**, **10 tabel transaksi (5 Header + 5 Detail)**, dan **2 tabel operasional** (`kontrak_penyimpanan` dan `trx_pemeriksaan` di `db/oltp/02_schema_operasional.sql`).
+Seluruh 21 tabel memiliki kolom `created_at`, `updated_at`, dan `is_deleted` untuk penarikan **incremental + soft delete** ke Data Lake dan Data Warehouse.
 
 > **Catatan Desain Data Kotor**: Pada tabel transaksi (`trx_*_header` dan `trx_*_detail`), kolom yang rawan kesalahan input manusia (`tanggal_*`, `sku`, `qty*`, `satuan`, `status_*`, `no_plat*`, `nama_*_input`, `kode_*`) bertipe `STRING` tanpa constraint `FOREIGN KEY` keras atau `UNIQUE` pada `no_dokumen`. Hal ini disengaja agar simulasi data kotor (~5%) seperti kode master fiktif, duplikat dokumen, format tanggal beragam, qty teks/negatif, dan kolom wajib kosong dapat masuk ke OLTP sebelum dibersihkan di Data Lake.
 
@@ -46,6 +46,14 @@ erDiagram
     TRX_SHIPMENT_HEADER ||--|{ TRX_SHIPMENT_DETAIL : "memuat"
     MASTER_PRODUK ||--o{ TRX_SHIPMENT_DETAIL : "item (logis)"
     MASTER_LOKASI ||--o{ TRX_SHIPMENT_DETAIL : "rak asal (logis)"
+
+    MASTER_WAREHOUSE ||--o{ KONTRAK_PENYIMPANAN : "menyewakan ruang"
+    MASTER_CUSTOMER ||--o{ KONTRAK_PENYIMPANAN : "menyewa (tarif bulanan)"
+    TRX_INBOUND_HEADER ||--o{ TRX_PEMERIKSAAN : "diperiksa (polimorfik)"
+    TRX_STOCK_OPNAME_HEADER ||--o{ TRX_PEMERIKSAAN : "diperiksa (polimorfik)"
+    TRX_BOOKING_HEADER ||--o{ TRX_PEMERIKSAAN : "diperiksa (polimorfik)"
+    TRX_SORTING_HEADER ||--o{ TRX_PEMERIKSAAN : "diperiksa (polimorfik)"
+    TRX_SHIPMENT_HEADER ||--o{ TRX_PEMERIKSAAN : "diperiksa (polimorfik)"
 
     MASTER_WAREHOUSE {
         uuid id PK
@@ -231,6 +239,32 @@ erDiagram
         string qty_kirim
         string satuan
         string berat_kg
+        timestamptz updated_at
+        boolean is_deleted
+    }
+    KONTRAK_PENYIMPANAN {
+        uuid id PK
+        string no_kontrak
+        string kode_customer
+        string kode_warehouse
+        date tanggal_mulai
+        date tanggal_selesai
+        decimal tarif_bulanan
+        int kapasitas_unit
+        string status_kontrak
+        timestamptz updated_at
+        boolean is_deleted
+    }
+    TRX_PEMERIKSAAN {
+        uuid id PK
+        string trx_type
+        string header_id
+        string no_dokumen
+        string hasil
+        string hasil_otomatis
+        string diperiksa_oleh
+        string detail_json
+        timestamptz diperiksa_at
         timestamptz updated_at
         boolean is_deleted
     }

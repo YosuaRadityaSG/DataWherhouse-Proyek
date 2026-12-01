@@ -66,19 +66,40 @@ def compute_reconciliation(settings: Settings | None = None) -> dict[str, Any]:
                 "diff_equals_rejects": (raw_d - fact_cnt) == rej_d,
             }
 
+        op_reconciliation = {}
+        for op_key, raw_tbl, fact_tbl in [
+            ("contract", "kontrak_penyimpanan", "fact_contract"),
+            ("inspection", "trx_pemeriksaan", "fact_inspection"),
+        ]:
+            raw_op = lc.execute(f"SELECT COUNT(*) FROM raw.{raw_tbl} WHERE COALESCE(is_deleted, FALSE) = FALSE").fetchone()[0]
+            clean_op = lc.execute(f"SELECT COUNT(*) FROM clean.{raw_tbl}").fetchone()[0]
+            rej_op = lc.execute("SELECT COUNT(*) FROM meta.dq_rejects WHERE source_table = ? AND is_resolved = FALSE", [raw_tbl]).fetchone()[0]
+            fact_op = dc.execute(f"SELECT COUNT(*) FROM dw.{fact_tbl}").fetchone()[0]
+            op_reconciliation[op_key] = {
+                "source_table": raw_tbl,
+                "raw_active": raw_op,
+                "clean_rows": clean_op,
+                "rejected_rows": rej_op,
+                "dw_fact_rows": fact_op,
+                "fact_equals_clean": fact_op == clean_op,
+                "diff_equals_rejects": (raw_op - fact_op) == rej_op,
+            }
+
         total_rejects_all = lc.execute("SELECT COUNT(*) FROM meta.dq_rejects WHERE is_resolved = FALSE").fetchone()[0]
         total_dirty_fixed_events = lc.execute("SELECT COUNT(*) FROM meta.dq_dirty_events").fetchone()[0]
         return {
             "per_transaction": per_trx,
+            "operational": op_reconciliation,
             "totals": {
                 "raw_details_active": sum_raw_det,
                 "clean_details": sum_clean_det,
                 "rejected_details": sum_reject_det,
                 "dw_fact_rows": sum_fact,
+                "dw_operational_fact_rows": sum(v["dw_fact_rows"] for v in op_reconciliation.values()),
                 "total_dq_rejects_all_levels": total_rejects_all,
                 "total_dirty_attr_fixed": total_dirty_fixed_events,
-                "fact_equals_clean": sum_fact == sum_clean_det,
-                "detail_diff_equals_detail_rejects": (sum_raw_det - sum_fact) == sum_reject_det,
+                "fact_equals_clean": sum_fact == sum_clean_det and all(v["fact_equals_clean"] for v in op_reconciliation.values()),
+                "detail_diff_equals_detail_rejects": (sum_raw_det - sum_fact) == sum_reject_det and all(v["diff_equals_rejects"] for v in op_reconciliation.values()),
             },
         }
 
@@ -111,7 +132,9 @@ def run_full_pipeline(force_reprocess: bool = False, settings: Settings | None =
             if rows_extracted > 0 or force_reprocess:
                 clean_res = clean_lake_layer(batch_id=batch_id, settings=cfg)
                 dw_res = run_dw_etlt(batch_id=batch_id, settings=cfg)
-                rows_cleaned = sum(v["clean_details"] for v in clean_res["transactions"].values())
+                rows_cleaned = sum(v["clean_details"] for v in clean_res["transactions"].values()) + sum(
+                    v["clean_rows"] for v in clean_res.get("operational", {}).values()
+                )
                 rows_rejected = clean_res["total_rejected_rows"]
                 rows_loaded_dw = dw_res["total_fact_rows"]
             else:

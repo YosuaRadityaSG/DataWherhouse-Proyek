@@ -747,7 +747,7 @@ def test_all_features_comprehensive_with_evidence(tmp_path: Path, monkeypatch):
     r_status = client.get("/api/etl/status")
     assert r_status.status_code == 200
     st_body = r_status.json()
-    assert len(st_body["watermarks"]) == 19
+    assert len(st_body["watermarks"]) == 21
     assert st_body["scd_summary"]["dim_product"]["entities_with_history"] >= 1
     assert st_body["scd_summary"]["dim_supplier"]["entities_with_history"] >= 1
 

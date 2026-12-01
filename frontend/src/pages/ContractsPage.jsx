@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Plus, Search, Pencil, Trash2, Eye, RefreshCw, Wallet, CalendarClock, FileSignature, TrendingUp } from 'lucide-react'
+import { Plus, Search, Pencil, Trash2, Eye, RefreshCw, Download, Wallet, CalendarClock, FileSignature, TrendingUp } from 'lucide-react'
 import { api } from '../api'
 import { formatCurrency, formatNumber } from '../trxConfig'
 import { Alert, Modal, Kpi, StatusBadge, EmptyRow, ProgressBar } from '../ui'
@@ -17,14 +17,25 @@ function formatDate(iso) {
   return new Date(y, m - 1, d).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
-function addMonthsIso(iso, months) {
-  if (!iso || !months) return ''
+function addMonthsDate(iso, months) {
   const [y, m, d] = iso.split('-').map(Number)
   const target = new Date(y, m - 1 + Number(months), 1)
   const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate()
   target.setDate(Math.min(d, lastDay))
-  target.setDate(target.getDate() - 1)
-  return new Date(target.getTime() - target.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+  return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`
+}
+
+function addMonthsIso(iso, months) {
+  if (!iso || !months) return ''
+  const [y, m, d] = addMonthsDate(iso, months).split('-').map(Number)
+  const prev = new Date(y, m - 1, d - 1)
+  return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-${String(prev.getDate()).padStart(2, '0')}`
+}
+
+function billingMonths(startIso, endIso) {
+  let m = 0
+  while (addMonthsDate(startIso, m) <= endIso && m < 600) m += 1
+  return m
 }
 
 function sisaLabel(c) {
@@ -87,18 +98,13 @@ export default function ContractsPage() {
   const s = data?.summary
   const items = data?.items || []
 
-  // Pratinjau biaya di form
+  // Pratinjau biaya di form (selaras dengan rumus _billing_months di backend)
   const preview = useMemo(() => {
     const tarif = Number(form.tarif_bulanan) || 0
     const end = form.mode === 'durasi' ? addMonthsIso(form.tanggal_mulai, form.durasi_bulan) : form.tanggal_selesai
     let months = 0
     if (form.tanggal_mulai && end && end >= form.tanggal_mulai) {
-      if (form.mode === 'durasi') months = Number(form.durasi_bulan) || 0
-      else {
-        const [y1, m1, d1] = form.tanggal_mulai.split('-').map(Number)
-        const [y2, m2, d2] = end.split('-').map(Number)
-        months = (y2 - y1) * 12 + (m2 - m1) + (d2 >= d1 ? 1 : 0)
-      }
+      months = form.mode === 'durasi' ? (Number(form.durasi_bulan) || 0) : billingMonths(form.tanggal_mulai, end)
     }
     return { end, months, total: tarif * months, tarif }
   }, [form])
@@ -189,6 +195,9 @@ export default function ContractsPage() {
           <p>Tarif sewa ruang gudang per bulan (standar {formatCurrency(DEFAULT_TARIF)}/bulan), masa berlaku kontrak, dan jadwal tagihan</p>
         </div>
         <div className="topbar-actions">
+          <a className="btn" href={api.exportContractsCsvUrl({ search, status })} download="kontrak_penyimpanan.csv">
+            <Download size={15} /> Export CSV
+          </a>
           <button className="btn btn-primary" onClick={openCreate}><Plus size={16} /> Kontrak Baru</button>
         </div>
       </div>

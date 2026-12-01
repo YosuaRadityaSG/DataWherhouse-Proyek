@@ -136,7 +136,7 @@ export default function TransactionsPage({ trxType }) {
     try {
       const res = await api.getTransaction(trxType, id)
       setEditingId(id)
-      setManualMode(true)
+      setManualMode(false)
       setHeaderForm(res.header || {})
       setDetailRows(res.details && res.details.length > 0 ? res.details : [emptyDetail(1)])
       setPreview(null)
@@ -200,6 +200,16 @@ export default function TransactionsPage({ trxType }) {
 
   const updateHeader = (name, val) => {
     setHeaderForm({ ...headerForm, [name]: val })
+    // Saat gudang berubah di mode dropdown, bersihkan pilihan lokasi rak yang bukan milik gudang baru
+    if (name === meta.whCol && !manualMode && masters && val) {
+      const validLocs = new Set((masters.lokasi || []).filter((l) => l.kode_warehouse === val).map((l) => l.kode_lokasi))
+      const locField = meta.detailFields.find((f) => f.type === 'location')?.name
+      if (locField) {
+        setDetailRows((rows) =>
+          rows.map((r) => (r[locField] && !validLocs.has(r[locField]) ? { ...r, [locField]: '' } : r))
+        )
+      }
+    }
     setPreview(null)
   }
 

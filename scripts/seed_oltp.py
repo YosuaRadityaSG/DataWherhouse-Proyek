@@ -90,13 +90,11 @@ def run_seed(reset: bool = False, dry_run: bool = False, count_per_trx: int = 10
             insert_rows_batch(conn, f"trx_{trx_type}_header", bundle["headers"])
             insert_rows_batch(conn, f"trx_{trx_type}_detail", bundle["details"])
 
-        # Tabel operasional (kontrak penyimpanan & pemeriksaan barang)
-        from backend.warehouse_service import seed_sample_contracts
+        # Tabel operasional (kontrak penyimpanan & contoh pemeriksaan barang)
+        from backend.warehouse_service import seed_sample_contracts, seed_sample_inspections
 
-        if reset:
-            conn.execute("TRUNCATE TABLE kontrak_penyimpanan")
-            conn.execute("TRUNCATE TABLE trx_pemeriksaan")
         summary["kontrak_contoh"] = seed_sample_contracts(conn, payload["masters"])
+        summary["pemeriksaan_contoh"] = seed_sample_inspections(conn, payload["transactions"], payload["masters"])
 
         conn.commit()
 

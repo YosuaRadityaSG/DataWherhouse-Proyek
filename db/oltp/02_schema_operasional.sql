@@ -5,7 +5,9 @@
 --                          (tarif bulanan, masa berlaku mulai - selesai).
 -- 2. trx_pemeriksaan     : hasil pengecekan barang untuk setiap transaksi
 --                          (otomatis + verifikasi petugas).
--- Tabel ini TIDAK ikut ditarik ETL ke Data Lake/DW (bukan bagian 19 tabel sumber).
+-- Kedua tabel ini ikut ditarik secara incremental (updated_at, is_deleted) ke
+-- DuckDB Data Lake (raw/clean) dan dimuat ke Data Warehouse (dw.fact_contract &
+-- dw.fact_inspection) bersama 19 tabel OLTP utama (total 21 tabel sumber).
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS kontrak_penyimpanan (
@@ -23,6 +25,7 @@ CREATE TABLE IF NOT EXISTS kontrak_penyimpanan (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     is_deleted BOOLEAN NOT NULL DEFAULT false
 );
+CREATE INDEX IF NOT EXISTS idx_kontrak_penyimpanan_inc ON kontrak_penyimpanan (updated_at, id);
 
 CREATE TABLE IF NOT EXISTS trx_pemeriksaan (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -40,3 +43,4 @@ CREATE TABLE IF NOT EXISTS trx_pemeriksaan (
     is_deleted BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS idx_trx_pemeriksaan_hdr ON trx_pemeriksaan (trx_type, header_id);
+CREATE INDEX IF NOT EXISTS idx_trx_pemeriksaan_inc ON trx_pemeriksaan (updated_at, id);

@@ -157,6 +157,33 @@ export const TRX_META = {
 
 export const TRX_LIST = Object.values(TRX_META)
 
+export const REPORT_META = {
+  ...TRX_META,
+  contract: {
+    key: 'contract',
+    label: 'Kontrak Jasa Penyimpanan',
+    shortLabel: 'Kontrak Sewa',
+    hasProduct: false,
+    qtyLabel: 'Total Ruang Dikontrak (Unit)',
+    metricLabel: 'Total Nilai Kontrak',
+    isCurrency: true,
+    topChartTitle: 'Top 8 Customer Berdasarkan Nilai Kontrak Sewa',
+    searchPlaceholder: 'No. kontrak / nama customer...',
+  },
+  inspection: {
+    key: 'inspection',
+    label: 'Pemeriksaan Barang',
+    shortLabel: 'Pengecekan',
+    hasProduct: false,
+    qtyLabel: 'Total Item Diperiksa',
+    metricLabel: 'Pemeriksaan Sesuai',
+    metricUnit: 'dok',
+    isCurrency: false,
+    topChartTitle: 'Ringkasan Pemeriksaan per Jenis Transaksi',
+    searchPlaceholder: 'No. dokumen / petugas pemeriksa...',
+  },
+}
+
 export function formatNumber(val) {
   if (val === null || val === undefined || val === '') return '-'
   const num = Number(val)

@@ -11,6 +11,7 @@ from backend.oltp_service import check_oltp_health
 from etl.config import ConfigurationError, get_settings
 from etl.db_init import (
     ALL_OLTP_TABLES,
+    OPERATIONAL_TABLES,
     TRANSACTION_TYPES,
     dw_session,
     init_dw_schema,
@@ -112,6 +113,8 @@ def get_dq_summary(source_table: str | None = None, rule_code: str | None = None
         for t in TRANSACTION_TYPES:
             fixed_rows_count += lc.execute(f"SELECT COUNT(*) FROM clean.trx_{t}_header WHERE is_dirty_fixed = TRUE").fetchone()[0]
             fixed_rows_count += lc.execute(f"SELECT COUNT(*) FROM clean.trx_{t}_detail WHERE is_dirty_fixed = TRUE").fetchone()[0]
+        for op_tbl in OPERATIONAL_TABLES:
+            fixed_rows_count += lc.execute(f"SELECT COUNT(*) FROM clean.{op_tbl} WHERE is_dirty_fixed = TRUE").fetchone()[0]
 
         by_rule_rejects_rel = lc.execute(
             """

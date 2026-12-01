@@ -197,6 +197,10 @@ def list_transactions(
 
     where_sql = " AND ".join(where_clauses)
 
+    # Pastikan tabel operasional tersedia lalu baca daftar transaksi + status cek dalam 1 koneksi
+    from backend.warehouse_service import attach_check_status, ensure_extra_tables
+
+    ensure_extra_tables()
     with _open_oltp() as conn, conn.cursor() as cur:
         cur.execute(f"SELECT COUNT(*) FROM {htbl} h WHERE {where_sql}", params)
         total = cur.fetchone()[0]
@@ -215,12 +219,6 @@ def list_transactions(
         )
         cols = [d.name for d in cur.description]
         items = [dict(zip(cols, r)) for r in cur.fetchall()]
-
-    # Lampirkan status pengecekan barang terakhir per transaksi
-    from backend.warehouse_service import attach_check_status, ensure_extra_tables
-
-    ensure_extra_tables()
-    with _open_oltp() as conn, conn.cursor() as cur:
         attach_check_status(cur, trx_type, items)
 
     return {"trx_type": trx_type, "total": total, "items": items}

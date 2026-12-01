@@ -119,15 +119,25 @@ def generate_master_data(seed: int = DEFAULT_SEED, base_ts: datetime | None = No
     ]
 
     # 2. Lokasi / Rak / Bin (8 lokasi per warehouse = 40 lokasi)
+    # Distribusi bobot kapasitas per rak (total bobot = 1.00) agar jumlah kapasitas rak
+    # sama persis dengan kapasitas_total gudang dan realistis untuk 1000 transaksi.
+    rack_weights = [0.09, 0.10, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16]
     lokasi_list: list[dict[str, Any]] = []
     for wh in warehouses:
         kode_wh = wh["kode_warehouse"]
         short_wh = kode_wh.split("-")[1]
+        wh_kap = int(wh["kapasitas_total"])
+        allocated = 0
         for idx in range(1, 9):
             zona = ["ZONA-A", "ZONA-B", "ZONA-C", "ZONA-COLD"][(idx - 1) % 4]
             lorong = f"L{((idx - 1) // 2) + 1:02d}"
             rak = f"R{idx:02d}"
             bin_code = f"B{(idx % 3) + 1:02d}"
+            if idx < 8:
+                kap_rak = int(round(wh_kap * rack_weights[idx - 1]))
+                allocated += kap_rak
+            else:
+                kap_rak = max(100, wh_kap - allocated)
             lokasi_list.append(
                 {
                     "id": _det_uuid(rng),
@@ -137,7 +147,7 @@ def generate_master_data(seed: int = DEFAULT_SEED, base_ts: datetime | None = No
                     "lorong": lorong,
                     "rak": rak,
                     "bin": bin_code,
-                    "kapasitas_unit": rng.choice([400, 600, 800, 1000]),
+                    "kapasitas_unit": kap_rak,
                     "status_aktif": "AKTIF",
                     "created_at": ts,
                     "updated_at": ts,
@@ -320,9 +330,14 @@ def _build_clean_header_and_details(
     num_details: int,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Membangun 1 transaksi header + N detail yang valid dan bersih."""
-    wh = rng.choice(masters["master_warehouse"])
+    # Pilih gudang secara proporsional terhadap kapasitas_total agar utilisasi antar gudang seimbang
+    wh_weights = [max(1, int(w.get("kapasitas_total") or 1)) for w in masters["master_warehouse"]]
+    wh = rng.choices(masters["master_warehouse"], weights=wh_weights, k=1)[0]
     wh_code = wh["kode_warehouse"]
-    wh_locs = [loc for loc in masters["master_lokasi"] if loc["kode_warehouse"] == wh_code]
+    wh_locs = sorted(
+        [loc for loc in masters["master_lokasi"] if loc["kode_warehouse"] == wh_code],
+        key=lambda x: str(x["kode_lokasi"]),
+    ) or masters["master_lokasi"]
     wh_emps = [emp for emp in masters["master_karyawan"] if emp["kode_warehouse"] == wh_code]
     emp = rng.choice(wh_emps or masters["master_karyawan"])
 
@@ -431,8 +446,25 @@ def _build_clean_header_and_details(
     details: list[dict[str, Any]] = []
     chosen_products = rng.sample(masters["master_produk"], k=num_details)
     for line_no, prod in enumerate(chosen_products, start=1):
-        loc = rng.choice(wh_locs)
-        qty_val = rng.randint(5, 120)
+        # Fixed-bin slotting: setiap SKU menempati rak tetap di masing-masing gudang
+        # agar arus inbound, booking, dan shipment seimbang dan realistis saat dicek stoknya.
+        try:
+            sku_num = int(str(prod["sku"]).split("-")[-1])
+        except (ValueError, IndexError):
+            sku_num = line_no
+        loc = wh_locs[(sku_num - 1) % len(wh_locs)]
+
+        # Rentang qty realistis: inbound (restock) lebih besar daripada shipment & booking
+        if trx_type == "inbound":
+            qty_val = rng.randint(50, 140)
+        elif trx_type == "shipment":
+            qty_val = rng.randint(10, 65)
+        elif trx_type == "booking":
+            qty_val = rng.randint(5, 45)
+        elif trx_type == "sorting":
+            qty_val = rng.randint(10, 60)
+        else:  # stock_opname
+            qty_val = rng.randint(15, 90)
         berat = round(float(prod["berat_kg"]) * qty_val, 3)
 
         if trx_type == "inbound":

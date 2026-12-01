@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import uuid
@@ -12,7 +13,7 @@ from typing import Any
 import duckdb
 
 from etl.config import Settings, get_settings
-from etl.db_init import TRANSACTION_TYPES, bulk_insert_duckdb, get_lake_connection
+from etl.db_init import OPERATIONAL_TABLES, TRANSACTION_TYPES, bulk_insert_duckdb, get_lake_connection
 
 _WS_RE = re.compile(r"\s+")
 _NUM_WITH_UNIT_RE = re.compile(
@@ -143,6 +144,38 @@ def _parse_decimal_non_negative(val: Any, default: Decimal = Decimal("0.00")) ->
         return default
 
 
+def _add_months(d: date, months: int) -> date:
+    month_idx = d.month - 1 + months
+    year = d.year + month_idx // 12
+    month = month_idx % 12 + 1
+    day = min(d.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def _billing_months(start: date, end: date) -> int:
+    months = 0
+    while _add_months(start, months) <= end:
+        months += 1
+    return max(1, months)
+
+
+def _parse_timestamp_flexible(val: Any, fallback: datetime | None = None) -> datetime:
+    if isinstance(val, datetime):
+        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    s = _clean_text(val)
+    if s:
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            d_only, _ = _parse_date_flexible(s)
+            if d_only is not None:
+                return datetime(d_only.year, d_only.month, d_only.day, 12, 0, 0, tzinfo=timezone.utc)
+    if fallback is not None:
+        return fallback if fallback.tzinfo else fallback.replace(tzinfo=timezone.utc)
+    return datetime.now(tz=timezone.utc)
+
+
 def _load_typo_mappings(conn: duckdb.DuckDBPyConnection) -> dict[str, dict[str, str]]:
     rows = conn.execute(
         "SELECT domain, lower(trim(dirty_value)), clean_value FROM meta.dq_typo_mapping WHERE is_active = TRUE"
@@ -229,10 +262,15 @@ def clean_lake_layer(
         lake_conn.execute("BEGIN TRANSACTION")
         try:
             # Bersihkan seluruh clean tables & rejects aktif terkini agar 100% sinkron dengan raw (menangani update & soft delete)
-            for tbl in [
-                "master_warehouse", "master_lokasi", "master_kategori_produk", "master_produk",
-                "master_supplier", "master_customer", "master_karyawan", "master_kendaraan", "master_driver",
-            ] + [f"trx_{t}_header" for t in TRANSACTION_TYPES] + [f"trx_{t}_detail" for t in TRANSACTION_TYPES]:
+            for tbl in (
+                [
+                    "master_warehouse", "master_lokasi", "master_kategori_produk", "master_produk",
+                    "master_supplier", "master_customer", "master_karyawan", "master_kendaraan", "master_driver",
+                ]
+                + [f"trx_{t}_header" for t in TRANSACTION_TYPES]
+                + [f"trx_{t}_detail" for t in TRANSACTION_TYPES]
+                + OPERATIONAL_TABLES
+            ):
                 lake_conn.execute(f"DELETE FROM clean.{tbl}")
 
             lake_conn.execute("DELETE FROM meta.dq_rejects")
@@ -406,6 +444,8 @@ def clean_lake_layer(
             # 2. BERSIHKAN 5 TRANSAKSI (HEADER + DETAIL)
             # =================================================================
             clean_counts: dict[str, dict[str, int]] = {}
+            trx_header_wh_lookup: dict[tuple[str, str], str | None] = {}
+            trx_header_doc_lookup: dict[tuple[str, str], str | None] = {}
 
             for trx_type in TRANSACTION_TYPES:
                 hdr_tbl = f"trx_{trx_type}_header"
@@ -413,6 +453,12 @@ def clean_lake_layer(
 
                 raw_headers = fetch_raw_active(hdr_tbl)
                 raw_details = fetch_raw_active(det_tbl, order_by="header_id ASC, line_no ASC, _source_pk ASC")
+
+                wh_col = "kode_warehouse_asal" if trx_type == "shipment" else "kode_warehouse"
+                for h in raw_headers:
+                    wh_c = _clean_code(h.get(wh_col))
+                    trx_header_wh_lookup[(trx_type, h["_source_pk"])] = wh_c if wh_c in valid_warehouses else None
+                    trx_header_doc_lookup[(trx_type, h["_source_pk"])] = _clean_code(h.get("no_dokumen"))
 
                 seen_docs: set[str] = set()
                 accepted_header_pks: set[str] = set()
@@ -747,6 +793,152 @@ def clean_lake_layer(
                     "clean_details": len(clean_det_rows),
                 }
 
+            # =================================================================
+            # 3. BERSIHKAN 2 TABEL OPERASIONAL (KONTRAK PENYIMPANAN & PEMERIKSAAN)
+            # =================================================================
+            op_counts: dict[str, dict[str, int]] = {}
+
+            # --- kontrak_penyimpanan ---
+            raw_contracts = fetch_raw_active("kontrak_penyimpanan")
+            seen_contracts: set[str] = set()
+            clean_contract_rows: list[tuple] = []
+            for r in raw_contracts:
+                pk = r["_source_pk"]
+                flags: list[str] = []
+
+                no_ktr = _clean_code(r["no_kontrak"])
+                if not no_ktr:
+                    record_reject("kontrak_penyimpanan", "OPERATIONAL", pk, None, None, r, "MISSING_REQUIRED_FIELD", "Nomor kontrak kosong")
+                    continue
+                if r["no_kontrak"] != no_ktr:
+                    record_dirty("kontrak_penyimpanan", pk, "no_kontrak", "TRIM_COLLAPSE_CASING", r["no_kontrak"], no_ktr, flags)
+                if no_ktr in seen_contracts:
+                    record_reject("kontrak_penyimpanan", "OPERATIONAL", pk, None, no_ktr, r, "DUPLICATE_DOCUMENT", f"Kontrak duplikat: {no_ktr}")
+                    continue
+
+                cust = _clean_code(r["kode_customer"])
+                if not cust or cust not in valid_customer:
+                    record_reject("kontrak_penyimpanan", "OPERATIONAL", pk, None, no_ktr, r, "INVALID_MASTER_REF", f"Customer tidak ditemukan: {cust}")
+                    continue
+                wh_k = _clean_code(r["kode_warehouse"])
+                if not wh_k or wh_k not in valid_warehouses:
+                    record_reject("kontrak_penyimpanan", "OPERATIONAL", pk, None, no_ktr, r, "INVALID_MASTER_REF", f"Warehouse tidak ditemukan: {wh_k}")
+                    continue
+
+                tgl_mulai, dirty_m = _parse_date_flexible(r["tanggal_mulai"])
+                tgl_selesai, dirty_s = _parse_date_flexible(r["tanggal_selesai"])
+                if tgl_mulai is None or tgl_selesai is None or tgl_selesai < tgl_mulai:
+                    record_reject("kontrak_penyimpanan", "OPERATIONAL", pk, None, no_ktr, r, "INVALID_DATE", f"Periode kontrak tidak valid: {r['tanggal_mulai']} s.d. {r['tanggal_selesai']}")
+                    continue
+                if dirty_m:
+                    record_dirty("kontrak_penyimpanan", pk, "tanggal_mulai", "NORMALIZE_DATE", r["tanggal_mulai"], tgl_mulai.isoformat(), flags)
+                if dirty_s:
+                    record_dirty("kontrak_penyimpanan", pk, "tanggal_selesai", "NORMALIZE_DATE", r["tanggal_selesai"], tgl_selesai.isoformat(), flags)
+
+                tarif_val, tarif_fixed, _ = _parse_decimal_positive(r["tarif_bulanan"])
+                if tarif_val is None:
+                    record_reject("kontrak_penyimpanan", "OPERATIONAL", pk, None, no_ktr, r, "INVALID_QTY", f"Tarif bulanan kontrak tidak valid: {r['tarif_bulanan']}")
+                    continue
+                if tarif_fixed:
+                    record_dirty("kontrak_penyimpanan", pk, "tarif_bulanan", "EXTRACT_NUMERIC_QTY", r["tarif_bulanan"], str(tarif_val), flags)
+
+                kap_unit = int(_parse_decimal_non_negative(r["kapasitas_unit"], Decimal("0")))
+                st_ktr = _clean_code(r["status_kontrak"]) or "AKTIF"
+                if r["status_kontrak"] and r["status_kontrak"] != st_ktr:
+                    record_dirty("kontrak_penyimpanan", pk, "status_kontrak", "TRIM_COLLAPSE_CASING", r["status_kontrak"], st_ktr, flags)
+
+                seen_contracts.add(no_ktr)
+                durasi = _billing_months(tgl_mulai, tgl_selesai)
+                total_nilai = (tarif_val * Decimal(durasi)).quantize(Decimal("0.01"))
+                trx_ts = datetime(tgl_mulai.year, tgl_mulai.month, tgl_mulai.day, 12, 0, 0, tzinfo=timezone.utc)
+                if r["updated_at"] and r["updated_at"].date() == tgl_mulai:
+                    trx_ts = r["updated_at"]
+
+                is_fixed = len(flags) > 0
+                if is_fixed:
+                    record_rule("kontrak_penyimpanan", "OPERATIONAL_DIRTY_FIXED", "CLEANED", "Kontrak penyimpanan diperbaiki dan masuk layer clean", 1)
+
+                clean_contract_rows.append((
+                    pk, batch_id, now_ts, no_ktr, cust, wh_k,
+                    tgl_mulai, tgl_selesai, trx_ts, tarif_val, kap_unit,
+                    durasi, total_nilai, st_ktr, _clean_text(r["catatan"]),
+                    is_fixed, ",".join(flags) if flags else None, r["updated_at"],
+                ))
+            if clean_contract_rows:
+                bulk_insert_duckdb(lake_conn, "clean.kontrak_penyimpanan", clean_contract_rows)
+            op_counts["kontrak_penyimpanan"] = {
+                "raw_rows": len(raw_contracts),
+                "clean_rows": len(clean_contract_rows),
+            }
+
+            # --- trx_pemeriksaan ---
+            raw_inspections = fetch_raw_active("trx_pemeriksaan")
+            clean_inspection_rows: list[tuple] = []
+            for r in raw_inspections:
+                pk = r["_source_pk"]
+                flags = []
+
+                t_type = (_clean_text(r["trx_type"]) or "").lower()
+                if t_type not in TRANSACTION_TYPES:
+                    record_reject("trx_pemeriksaan", "OPERATIONAL", pk, r.get("header_id"), r.get("no_dokumen"), r, "INVALID_MASTER_REF", f"Jenis transaksi pemeriksaan tidak valid: {r['trx_type']}")
+                    continue
+                if r["trx_type"] != t_type:
+                    record_dirty("trx_pemeriksaan", pk, "trx_type", "TRIM_COLLAPSE_CASING", r["trx_type"], t_type, flags)
+
+                hdr_id = _clean_text(r["header_id"])
+                if not hdr_id:
+                    record_reject("trx_pemeriksaan", "OPERATIONAL", pk, None, r.get("no_dokumen"), r, "MISSING_REQUIRED_FIELD", "header_id pemeriksaan kosong")
+                    continue
+
+                hasil = _clean_code(r["hasil"])
+                if hasil not in ("SESUAI", "TIDAK_SESUAI"):
+                    record_reject("trx_pemeriksaan", "OPERATIONAL", pk, hdr_id, r.get("no_dokumen"), r, "INVALID_STATUS", f"Hasil pemeriksaan tidak valid: {r['hasil']}")
+                    continue
+                if r["hasil"] != hasil:
+                    record_dirty("trx_pemeriksaan", pk, "hasil", "TRIM_COLLAPSE_CASING", r["hasil"], hasil, flags)
+
+                hasil_auto = _clean_code(r["hasil_otomatis"]) or "LOLOS"
+                petugas = _clean_name(r["diperiksa_oleh"])
+                if not petugas:
+                    record_reject("trx_pemeriksaan", "OPERATIONAL", pk, hdr_id, r.get("no_dokumen"), r, "MISSING_REQUIRED_FIELD", "Nama petugas pemeriksa kosong")
+                    continue
+                if r["diperiksa_oleh"] != petugas:
+                    record_dirty("trx_pemeriksaan", pk, "diperiksa_oleh", "TRIM_COLLAPSE_CASING", r["diperiksa_oleh"], petugas, flags)
+
+                no_dok = _clean_code(r["no_dokumen"]) or trx_header_doc_lookup.get((t_type, hdr_id)) or f"UNK-{hdr_id[:8].upper()}"
+                wh_k = trx_header_wh_lookup.get((t_type, hdr_id))
+                trx_ts = _parse_timestamp_flexible(r["diperiksa_at"], fallback=r["updated_at"])
+                tgl_periksa = trx_ts.date()
+
+                jml_item = 0
+                jml_tidak_sesuai = 0
+                raw_detail = r.get("detail_json")
+                if raw_detail:
+                    try:
+                        parsed_items = json.loads(raw_detail)
+                        if isinstance(parsed_items, list):
+                            jml_item = len(parsed_items)
+                            jml_tidak_sesuai = sum(1 for it in parsed_items if isinstance(it, dict) and it.get("sesuai") is False)
+                    except ValueError:
+                        pass
+
+                is_fixed = len(flags) > 0
+                if is_fixed:
+                    record_rule("trx_pemeriksaan", "OPERATIONAL_DIRTY_FIXED", "CLEANED", "Data pemeriksaan barang diperbaiki dan masuk layer clean", 1)
+
+                clean_inspection_rows.append((
+                    pk, batch_id, now_ts, t_type, hdr_id, no_dok, wh_k,
+                    tgl_periksa, trx_ts, hasil, hasil_auto, petugas,
+                    _clean_text(r["catatan"]), jml_item, jml_tidak_sesuai,
+                    is_fixed, ",".join(flags) if flags else None, r["updated_at"],
+                ))
+            if clean_inspection_rows:
+                bulk_insert_duckdb(lake_conn, "clean.trx_pemeriksaan", clean_inspection_rows)
+            op_counts["trx_pemeriksaan"] = {
+                "raw_rows": len(raw_inspections),
+                "clean_rows": len(clean_inspection_rows),
+            }
+
             # Simpan rejects, dirty_events, dan dq_log ke meta
             if rejects:
                 bulk_insert_duckdb(lake_conn, "meta.dq_rejects", rejects)
@@ -767,6 +959,7 @@ def clean_lake_layer(
         return {
             "batch_id": batch_id,
             "transactions": clean_counts,
+            "operational": op_counts,
             "total_rejected_rows": len(rejects),
             "total_dirty_attr_fixed": len(dirty_events),
         }

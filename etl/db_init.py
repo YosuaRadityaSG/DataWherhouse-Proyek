@@ -43,7 +43,8 @@ TRANSACTION_TYPES: list[str] = [
 
 TRX_HEADER_TABLES: list[str] = [f"trx_{t}_header" for t in TRANSACTION_TYPES]
 TRX_DETAIL_TABLES: list[str] = [f"trx_{t}_detail" for t in TRANSACTION_TYPES]
-ALL_OLTP_TABLES: list[str] = MASTER_TABLES + TRX_HEADER_TABLES + TRX_DETAIL_TABLES
+OPERATIONAL_TABLES: list[str] = ["kontrak_penyimpanan", "trx_pemeriksaan"]
+ALL_OLTP_TABLES: list[str] = MASTER_TABLES + TRX_HEADER_TABLES + TRX_DETAIL_TABLES + OPERATIONAL_TABLES
 
 
 def get_oltp_connection(settings: Settings | None = None) -> psycopg.Connection:

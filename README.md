@@ -5,21 +5,23 @@
 Proyek ini membangun aplikasi dan pipeline **Data Warehouse End-to-End** untuk layanan **Jasa Penitipan & Pengelolaan Barang di Gudang (Warehouse Storage & Fulfillment Service)** — berfokus pada kuantitas unit dan berat/volume fisik penitipan (`Kg`) tanpa fitur jual-beli barang:
 
 ```text
-CockroachDB (OLTP Sumber)
-   │  ├── 9 Tabel Master & 10 Tabel Transaksi (5 Header + 5 Detail)
+CockroachDB (OLTP Sumber — 21 Tabel)
+   │  ├── 9 Tabel Master, 10 Tabel Transaksi (5 Header + 5 Detail), & 2 Tabel Operasional
+   │  │   (kontrak_penyimpanan & trx_pemeriksaan)
    │  ├── Validasi Konkurensi & Ketersediaan Stok Booking (Row-Level Lock FOR UPDATE + Serializable)
    │  └── [Incremental Extract via updated_at & is_deleted]
    ▼
 DuckDB Data Lake (data/warehouse_lake.duckdb)
    ├── layer raw   : data mentah + _batch_id, _ingested_at, _source_pk (idempotent upsert)
    ├── layer clean : normalisasi tanggal, trim/casing, mapping typo, validasi qty/referensi, dedup
-   └── layer meta  : etl_watermark, etl_log, dq_typo_mapping, dq_log, dq_rejects, dq_dirty_events
+   └── layer meta  : etl_watermark (21 tabel), etl_log, dq_typo_mapping, dq_log, dq_rejects, dq_dirty_events
    │  [ETLT: Extract -> Transform ringan -> Load ke stg -> Transform akhir SCD & Fact]
    ▼
 DuckDB Data Warehouse (data/warehouse_dw.duckdb)
    ├── schema stg  : tabel staging hasil extract & transformasi ringan (kalkulasi berat & hash MD5)
-   └── schema dw   : Star Schema (dim_date, unknown member -1, SCD Tipe 2, SCD Tipe 6, 5 Fact Tables)
-   │  [Endpoint Report membaca HANYA dari DW]
+   └── schema dw   : Star Schema (dim_date, unknown member -1, SCD Tipe 2, SCD Tipe 6,
+                     5 Fact Transaksi + 2 Fact Operasional: fact_contract & fact_inspection)
+   │  [Endpoint Report DW membaca HANYA dari DW]
    ▼
 Backend FastAPI (port 8000) & Frontend React + Vite (port 5173)
 ```
@@ -59,7 +61,33 @@ VITE_API_BASE_URL=http://localhost:8000/api
 
 ---
 
-## 3. Cara Menjalankan Sistem di Windows (Langkah demi Langkah)
+## 3. Cara Menjalankan Sistem (Linux Fedora 44 & Windows)
+
+### A. Langkah di Linux (Fedora 44)
+Pastikan instance CockroachDB aktif (`cockroach start-single-node --insecure --listen-addr=127.0.0.1:26257`) lalu jalankan dari root proyek:
+
+```bash
+cp .env.example .env
+# Edit .env sesuai koneksi CockroachDB Anda
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+cd frontend && npm install && cd ..
+
+python scripts/seed_oltp.py --reset
+python -m etl.run_pipeline
+python -m etl.run_pipeline        # Bukti idempotensi: 0 baris ditarik
+python scripts/simulate_changes.py
+python -m etl.run_pipeline        # Versi SCD2/SCD6 bertambah + As-Of Join
+
+# Jalankan Backend (Terminal 1) & Frontend (Terminal 2)
+uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+cd frontend && npm run dev
+```
+
+### B. Langkah di Windows
 
 > Prasyarat: **Python 3.11+** (centang *Add to PATH* saat instalasi), **Node.js 18+**, dan **CockroachDB** yang sedang berjalan
 > (mis. `cockroach.exe start-single-node --insecure --listen-addr=127.0.0.1:26257` dari folder instalasi CockroachDB).
@@ -256,31 +284,32 @@ Contoh output yang dihasilkan:
 
 ## 5. Penjelasan Detail Skema OLTP, Data Lake, dan Data Warehouse
 
-### A. OLTP CockroachDB (`db/oltp/01_schema_oltp.sql`, [ERD OLTP](docs/erd_oltp.md))
+### A. OLTP CockroachDB (`db/oltp/01_schema_oltp.sql` & `02_schema_operasional.sql`, [ERD OLTP](docs/erd_oltp.md))
 - **9 Tabel Master**: `master_warehouse`, `master_lokasi`, `master_kategori_produk`, `master_produk` (menyimpan `satuan_standar` dan `berat_kg` tanpa harga jual), `master_supplier`, `master_customer`, `master_karyawan`, `master_kendaraan`, `master_driver`.
-- **10 Tabel Transaksi (5 Header + 5 Detail)**:
+- **10 Tabel Transaksi (5 Header + 5 Detail)** + **2 Tabel Operasional** (`kontrak_penyimpanan`, `trx_pemeriksaan`) — total **21 tabel sumber**:
   - Kolom rawan input manusia (`tanggal_*`, `sku`, `qty*`, `satuan`, `status_*`, `no_plat*`, `kode_*`) dirancang bertipe `STRING` longgar agar simulasi data kotor ("orang rese" ~5%) dapat masuk ke OLTP dan diuji pembersihannya oleh Data Quality Engine di Data Lake.
-  - Seluruh tabel memiliki `created_at`, `updated_at`, dan `is_deleted` untuk mendukung **Incremental Extraction** dan **Soft Delete**.
+  - Seluruh 21 tabel memiliki `created_at`, `updated_at`, dan `is_deleted` untuk mendukung **Incremental Extraction** dan **Soft Delete**.
 
 ### B. Data Lake DuckDB (`db/lake/01_schema_lake.sql`, `db/lake/02_seed_dq_mapping.sql`)
-- **`raw.*`**: Salinan persis dari OLTP + `_batch_id`, `_ingested_at`, `_source_pk` (di-*upsert* secara idempoten berdasarkan `_source_pk`).
+- **`raw.*`**: Salinan persis dari 21 tabel OLTP + `_batch_id`, `_ingested_at`, `_source_pk` (di-*upsert* secara idempoten berdasarkan `_source_pk`).
 - **`clean.*`**: Data bersih bertipe kuat (`DATE`, `DECIMAL`, `INTEGER`, `VARCHAR` terstandarisasi) setelah melalui:
   - Normalisasi multi-format tanggal (`DD/MM/YYYY`, `YYYY.MM.DD`, `DD Mon YYYY` $\rightarrow$ `YYYY-MM-DD`).
   - Pembersihan spasi berlebih, kapitalisasi kode, format nomor plat kendaraan, dan nama perusahaan (`PT`, `CV`, `UD`, `Tbk`).
   - Pemetaan typo status, satuan, kondisi barang, hasil QC, dan prioritas menggunakan kamus `meta.dq_typo_mapping`.
   - Ekstraksi angka dari kuantitas yang bercampur teks satuan (mis. `"25 pcs"` $\rightarrow$ `25.00`).
+  - Validasi kontrak penyimpanan (`durasi_bulan`, `total_nilai_kontrak`, referensi customer & gudang) dan hasil pemeriksaan barang (`trx_pemeriksaan`).
 - **`meta.*`**:
-  - `meta.etl_watermark`: Menyimpan `(last_updated_at, last_source_pk)` untuk setiap tabel sumber (19 tabel).
-  - `meta.dq_rejects`: Menyimpan baris yang ditolak beserta `rule_code` (`MISSING_REQUIRED_FIELD`, `DUPLICATE_DOCUMENT`, `INVALID_DATE`, `INVALID_MASTER_REF`, `INVALID_QTY`, `PARENT_HEADER_REJECTED`) dan `raw_payload` JSON.
+  - `meta.etl_watermark`: Menyimpan `(last_updated_at, last_source_pk)` untuk setiap tabel sumber (**21 tabel**).
+  - `meta.dq_rejects`: Menyimpan baris yang ditolak beserta `rule_code` (`MISSING_REQUIRED_FIELD`, `DUPLICATE_DOCUMENT`, `INVALID_DATE`, `INVALID_MASTER_REF`, `INVALID_QTY`, `INVALID_STATUS`, `PARENT_HEADER_REJECTED`) dan `raw_payload` JSON.
   - `meta.dq_dirty_events` & `meta.dq_log`: Mencatat audit setiap atribut kotor yang berhasil diperbaiki (*Auto-Fix*).
 
 ### C. Data Warehouse DuckDB (`db/dw/01_schema_dw.sql`, [Star Schema DW](docs/star_schema_dw.md))
-- **`stg.*`**: Tabel staging untuk pola **ETLT** (`clean.*` $\rightarrow$ kalkulasi berat penitipan & hash MD5 $\rightarrow$ `stg.*` $\rightarrow$ transformasi akhir SCD & Fact di DW).
+- **`stg.*`**: Tabel staging untuk pola **ETLT** (`clean.*` $\rightarrow$ kalkulasi berat penitipan, nilai kontrak, & hash MD5 $\rightarrow$ `stg.*` $\rightarrow$ transformasi akhir SCD & Fact di DW).
 - **`dw.*`**:
   - `dim_date` (kalender 2015–2030 + Unknown `-1`) dan **Unknown Member `-1`** di seluruh dimensi.
   - **SCD Tipe 2**: `dim_supplier`, `dim_customer`, `dim_location`, `dim_employee` (serta `dim_warehouse`, `dim_vehicle`, `dim_driver`) lengkap dengan `effective_from`, `effective_to`, `is_current`, dan `version`.
   - **SCD Tipe 6 (Hybrid Type 1 + 2 + 3)**: `dim_product` melacak perubahan **kategori** dan **berat satuan (`berat_kg`)** barang titipan melalui kolom `current_nama_kategori`, `current_berat_kg` (Type 1 — diperbarui di seluruh versi SKU), `historical_nama_kategori`, `historical_berat_kg` (Type 2 — nilai saat transaksi terjadi), serta `previous_nama_kategori`, `previous_berat_kg` (Type 3 — nilai tepat satu versi sebelumnya).
-  - **5 Fact Tables** (`fact_inbound`, `fact_stock_opname`, `fact_booking`, `fact_sorting`, `fact_shipment`): Menggunakan **As-Of Join** (`trx_timestamp >= dim.effective_from AND trx_timestamp < dim.effective_to`) dengan metrik kuantitas dan berat fisik penitipan (`berat_total_kg`, `berat_selisih_kg`, `berat_booking_kg`, `berat_kg`, dan `ongkos_kirim_alokasi`).
+  - **7 Fact Tables**: 5 fact transaksi utama (`fact_inbound`, `fact_stock_opname`, `fact_booking`, `fact_sorting`, `fact_shipment`) + 2 fact operasional (`fact_contract` dan `fact_inspection`), seluruhnya menggunakan **As-Of Join** (`trx_timestamp >= dim.effective_from AND trx_timestamp < dim.effective_to`).
 
 ---
 
@@ -302,14 +331,12 @@ Menu **Operasional Gudang** di frontend (halaman awal aplikasi). Seluruh data di
 
 | Menu | Fungsi | Endpoint |
 |---|---|---|
-| **Kapasitas Gudang** | Utilisasi tiap gudang (kapasitas, terpakai, sisa, %), status AMAN / HAMPIR PENUH / PENUH, kapasitas per lokasi rak, ruang yang sudah dikontrak & pendapatan sewa per gudang | `GET /api/capacity` |
-| **Master Produk** | Pencarian produk langsung saat mengetik (SKU / nama / kategori), tambah produk (SKU otomatis `SKU-xxxx`), edit produk. Perubahan berat/kategori tercatat sebagai versi SCD Tipe 6 setelah ETL | `GET/POST /api/products`, `PUT /api/products/{sku}` |
-| **Stok per Item & Lokasi** | Report stok setiap barang: total masuk, keluar, stok, dibooking, dan **di gudang & rak mana saja** barang disimpan + riwayat pergerakan | `GET /api/stock/items`, `GET /api/stock/items/{sku}` |
-| **Kontrak & Biaya Sewa** | Kontrak jasa penyimpanan per customer & gudang. Tarif standar **Rp 30.000.000/bulan** (bisa diubah), masa berlaku (tanggal mulai – selesai atau durasi bulan), sisa hari, status (AKTIF / SEGERA BERAKHIR ≤ 30 hari / BERAKHIR / BELUM MULAI), total nilai kontrak, tagihan yang sudah jatuh tempo, dan jadwal tagihan bulanan. Kontrak ditolak bila ruang yang diminta melebihi kapasitas gudang pada periode yang sama | `GET/POST /api/contracts`, `GET/PUT/DELETE /api/contracts/{id}` |
-| **Pengecekan Barang** | Setiap baris transaksi punya tombol **Cek**: validasi otomatis (no. dokumen unik, tanggal, gudang, mitra, SKU, lokasi sesuai gudang, qty, satuan, ketersediaan stok, kapasitas rak, berat) + verifikasi fisik petugas (qty dihitung, sesuai/tidak, catatan) yang tersimpan sebagai riwayat. Di form tambah/edit transaksi ada tombol **Cek Barang** untuk memvalidasi sebelum menyimpan | `GET/POST /api/transactions/{jenis}/{id}/check`, `POST /api/checks/preview/{jenis}`, `GET /api/checks` |
+| **Kapasitas Gudang** | Utilisasi tiap gudang (kapasitas, terpakai, sisa, %), status AMAN / HAMPIR PENUH / PENUH, kapasitas per lokasi rak, ruang yang sudah dikontrak, pendapatan sewa per gudang, serta **Export CSV** | `GET /api/capacity`, `GET /api/capacity/export.csv` |
+| **Master Produk** | Pencarian produk langsung saat mengetik (SKU / nama / kategori), tambah produk (SKU otomatis `SKU-xxxx`), edit produk (tanpa harga jual). Perubahan berat/kategori tercatat sebagai versi SCD Tipe 6 setelah ETL | `GET/POST /api/products`, `PUT /api/products/{sku}` |
+| **Stok per Item & Lokasi** | Report stok setiap barang: total masuk, keluar, stok, dibooking, **di gudang & rak mana saja** barang disimpan, riwayat pergerakan, serta **Export CSV** | `GET /api/stock/items`, `GET /api/stock/items/export.csv`, `GET /api/stock/items/{sku}` |
+| **Kontrak & Biaya Sewa** | Kontrak jasa penyimpanan per customer & gudang. Tarif standar **Rp 30.000.000/bulan** (bisa diubah), masa berlaku (tanggal mulai – selesai atau durasi bulan), sisa hari, status (AKTIF / SEGERA BERAKHIR ≤ 30 hari / BERAKHIR / BELUM MULAI), total nilai kontrak, tagihan jatuh tempo, jadwal tagihan bulanan, proteksi over-capacity, serta **Export CSV** | `GET/POST /api/contracts`, `GET /api/contracts/export.csv`, `GET/PUT/DELETE /api/contracts/{id}` |
+| **Pengecekan Barang** | Setiap baris transaksi punya tombol **Cek**: validasi otomatis (no. dokumen unik, tanggal, gudang, mitra, SKU, lokasi sesuai gudang, qty, satuan, ketersediaan stok, kapasitas rak termasuk dokumen tersimpan, berat) + verifikasi fisik petugas (qty dihitung, sesuai/tidak, catatan) yang tersimpan sebagai riwayat. Di form tambah/edit transaksi ada tombol **Cek Barang** untuk memvalidasi sebelum menyimpan | `GET/POST /api/transactions/{jenis}/{id}/check`, `POST /api/checks/preview/{jenis}`, `GET /api/checks` |
 
 **Rumus stok:** `Stok di rak = Total Barang Masuk (Inbound) − Total Barang Keluar (Shipment)` per (SKU, lokasi), dokumen BATAL/CANCELLED dan data terhapus diabaikan. `Dibooking` = total booking aktif.
 
-**Tabel baru** (`db/oltp/02_schema_operasional.sql`, dibuat otomatis saat seed / saat endpoint pertama kali dipakai): `kontrak_penyimpanan` dan `trx_pemeriksaan`. Kedua tabel ini tidak ikut ETL ke Data Lake/DW. `seed_oltp.py --reset` juga mengisi 6 contoh kontrak.
-
-> Catatan data contoh: kapasitas rak di master lokasi (400–1.000 unit) jauh lebih kecil dari volume transaksi acak hasil generator, sehingga hampir semua rak tampil **PENUH**, dan sebagian dokumen pengiriman/booking gagal cek stok. Itu kondisi data simulasi, bukan bug — dengan data nyata angkanya akan wajar.
+**Integrasi ETL & Data Warehouse:** Tabel `kontrak_penyimpanan` dan `trx_pemeriksaan` (`db/oltp/02_schema_operasional.sql`) ikut ditarik secara incremental ke DuckDB Data Lake (`raw.*` & `clean.*`) dan dimuat ke Data Warehouse (`dw.fact_contract` & `dw.fact_inspection`) serta memiliki halaman report DW tersendiri (**Report Kontrak Sewa** & **Report Pengecekan**). Perintah `seed_oltp.py --reset` otomatis mengisi 6 contoh kontrak dan 5 contoh pemeriksaan, dengan kapasitas rak per gudang yang proporsional (`jumlah kapasitas rak = kapasitas_total gudang`) serta penempatan SKU per rak (*fixed-bin slotting*) agar utilisasi gudang dan cek stok pengiriman realistis.
