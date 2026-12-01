@@ -79,8 +79,10 @@ def run_seed(reset: bool = False, dry_run: bool = False, count_per_trx: int = 10
 
     with get_oltp_connection(cfg) as conn:
         if reset:
+            # Gunakan DELETE FROM (bukan TRUNCATE DDL per tabel dalam 1 transaksi)
+            # agar cepat & tidak macet pada job schema-change CockroachDB v26.
             for tbl in reversed(ALL_OLTP_TABLES):
-                conn.execute(f"TRUNCATE TABLE {tbl}")
+                conn.execute(f"DELETE FROM {tbl}")
             conn.commit()
 
         for tbl, rows in payload["masters"].items():
