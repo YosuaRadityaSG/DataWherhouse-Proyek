@@ -328,17 +328,29 @@ def _build_clean_header_and_details(
     masters: dict[str, list[dict[str, Any]]],
     rng: random.Random,
     num_details: int,
+    *,
+    wh_weights: list[int] | None = None,
+    wh_locs_map: dict[str, list[dict[str, Any]]] | None = None,
+    wh_emps_map: dict[str, list[dict[str, Any]]] | None = None,
+    large_scale: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Membangun 1 transaksi header + N detail yang valid dan bersih."""
     # Pilih gudang secara proporsional terhadap kapasitas_total agar utilisasi antar gudang seimbang
-    wh_weights = [max(1, int(w.get("kapasitas_total") or 1)) for w in masters["master_warehouse"]]
+    if wh_weights is None:
+        wh_weights = [max(1, int(w.get("kapasitas_total") or 1)) for w in masters["master_warehouse"]]
     wh = rng.choices(masters["master_warehouse"], weights=wh_weights, k=1)[0]
     wh_code = wh["kode_warehouse"]
-    wh_locs = sorted(
-        [loc for loc in masters["master_lokasi"] if loc["kode_warehouse"] == wh_code],
-        key=lambda x: str(x["kode_lokasi"]),
-    ) or masters["master_lokasi"]
-    wh_emps = [emp for emp in masters["master_karyawan"] if emp["kode_warehouse"] == wh_code]
+    if wh_locs_map is not None:
+        wh_locs = wh_locs_map.get(wh_code) or masters["master_lokasi"]
+    else:
+        wh_locs = sorted(
+            [loc for loc in masters["master_lokasi"] if loc["kode_warehouse"] == wh_code],
+            key=lambda x: str(x["kode_lokasi"]),
+        ) or masters["master_lokasi"]
+    if wh_emps_map is not None:
+        wh_emps = wh_emps_map.get(wh_code) or masters["master_karyawan"]
+    else:
+        wh_emps = [emp for emp in masters["master_karyawan"] if emp["kode_warehouse"] == wh_code]
     emp = rng.choice(wh_emps or masters["master_karyawan"])
 
     header_id = _det_uuid(rng)
@@ -381,6 +393,10 @@ def _build_clean_header_and_details(
     elif trx_type == "booking":
         cust = rng.choice(masters["master_customer"])
         exp_date = trx_date + timedelta(days=rng.randint(2, 14))
+        if large_scale and trx_date < date(2026, 6, 1):
+            st_bkg = "CANCELLED" if rng.random() < 0.85 else rng.choice(["CONFIRMED", "RELEASED"])
+        else:
+            st_bkg = rng.choice(["CONFIRMED", "RELEASED", "PENDING"])
         header = {
             "id": header_id,
             "no_dokumen": doc_no,
@@ -390,7 +406,7 @@ def _build_clean_header_and_details(
             "kode_customer": cust["kode_customer"],
             "nama_customer_input": cust["nama_customer"],
             "kode_karyawan_admin": emp["kode_karyawan"],
-            "status_booking": rng.choice(["CONFIRMED", "RELEASED", "PENDING"]),
+            "status_booking": st_bkg,
             "prioritas": rng.choice(["NORMAL", "NORMAL", "URGENT"]),
             "catatan": f"Alokasi stok untuk {cust['nama_customer']}",
             "created_at": audit_ts,
@@ -455,7 +471,18 @@ def _build_clean_header_and_details(
         loc = wh_locs[(sku_num - 1) % len(wh_locs)]
 
         # Rentang qty realistis: inbound (restock) lebih besar daripada shipment & booking
-        if trx_type == "inbound":
+        if large_scale:
+            if trx_type == "inbound":
+                qty_val = rng.randint(10, 15)
+            elif trx_type == "shipment":
+                qty_val = rng.randint(10, 14)
+            elif trx_type == "booking":
+                qty_val = rng.randint(1, 2)
+            elif trx_type == "sorting":
+                qty_val = rng.randint(5, 12)
+            else:
+                qty_val = rng.randint(5, 15)
+        elif trx_type == "inbound":
             qty_val = rng.randint(50, 140)
         elif trx_type == "shipment":
             qty_val = rng.randint(10, 65)
@@ -665,6 +692,7 @@ def generate_transactions(
     base_audit_ts: datetime | None = None,
     use_current_ts: bool = False,
     existing_docs: list[str] | None = None,
+    large_scale: bool = False,
 ) -> dict[str, Any]:
     """Menghasilkan batch transaksi (headers + details) beserta statistik data kotor."""
     rng = random.Random(seed)
@@ -678,6 +706,17 @@ def generate_transactions(
     dirty_kind_by_idx: dict[int, str] = {}
     for k, idx in enumerate(sorted(dirty_indices)):
         dirty_kind_by_idx[idx] = DIRTY_TYPES[k % len(DIRTY_TYPES)]
+
+    # Pre-compute lookup per warehouse sekali saja agar generasi ratusan ribu baris cepat
+    wh_weights = [max(1, int(w.get("kapasitas_total") or 1)) for w in masters["master_warehouse"]]
+    wh_locs_map: dict[str, list[dict[str, Any]]] = {}
+    for loc in masters["master_lokasi"]:
+        wh_locs_map.setdefault(loc["kode_warehouse"], []).append(loc)
+    for k_wh in wh_locs_map:
+        wh_locs_map[k_wh].sort(key=lambda x: str(x["kode_lokasi"]))
+    wh_emps_map: dict[str, list[dict[str, Any]]] = {}
+    for emp in masters["master_karyawan"]:
+        wh_emps_map.setdefault(emp["kode_warehouse"], []).append(emp)
 
     headers: list[dict[str, Any]] = []
     details: list[dict[str, Any]] = []
@@ -707,6 +746,10 @@ def generate_transactions(
             masters=masters,
             rng=rng,
             num_details=num_det,
+            wh_weights=wh_weights,
+            wh_locs_map=wh_locs_map,
+            wh_emps_map=wh_emps_map,
+            large_scale=large_scale,
         )
 
         if i in dirty_indices:
@@ -722,7 +765,8 @@ def generate_transactions(
             )
             dirty_breakdown[kind] += 1
         else:
-            clean_docs_pool.append(hdr["no_dokumen"])
+            if len(clean_docs_pool) < 5000:
+                clean_docs_pool.append(hdr["no_dokumen"])
 
         headers.append(hdr)
         details.extend(dets)

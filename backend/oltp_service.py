@@ -12,6 +12,7 @@ from fastapi import HTTPException
 import psycopg
 from psycopg import errors as pg_errors
 
+from backend.auth_service import ROLE_DEFINITIONS, get_active_db_user
 from etl.config import ConfigurationError, get_settings
 from etl.db_init import TRANSACTION_TYPES, get_oltp_connection, init_oltp_schema
 from scripts.dirty_generator import WIB, generate_transactions
@@ -84,16 +85,28 @@ def _validate_uuid(header_id: str) -> str:
         raise HTTPException(status_code=400, detail=f"Format ID transaksi tidak valid (harus UUID): {header_id}") from exc
 
 
-def _open_oltp():
+def _open_oltp(force_admin: bool = False):
     cfg = get_settings()
+    db_user = None
+    db_pass = None
+    if not force_admin:
+        active_user = get_active_db_user()
+        if active_user:
+            db_user = active_user
+            # Jika tidak menggunakan mutual TLS client cert per user, gunakan password role
+            spec = next((r for r in ROLE_DEFINITIONS.values() if r["db_user"] == active_user), None)
+            if spec and not cfg.cockroach_certs_dir:
+                db_pass = spec["demo_password"]
     try:
+        if db_user:
+            return get_oltp_connection(cfg, db_user=db_user, db_password=db_pass)
         return get_oltp_connection(cfg)
     except ConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except psycopg.Error as exc:
         raise HTTPException(
             status_code=503,
-            detail=f"Gagal terhubung ke CockroachDB ({cfg.cockroach_host}:{cfg.cockroach_port}/{cfg.cockroach_database}): {exc}",
+            detail=f"Gagal terhubung ke CockroachDB ({', '.join(cfg.effective_hosts)}/{cfg.cockroach_database}): {exc}",
         ) from exc
 
 
@@ -103,17 +116,34 @@ def check_oltp_health() -> dict[str, Any]:
         return {
             "configured": False,
             "connected": False,
+            "tls_secure": cfg.is_tls_secure,
+            "sslmode": cfg.cockroach_sslmode,
+            "hosts": cfg.effective_hosts,
             "message": "Konfigurasi CockroachDB di .env masih placeholder.",
         }
     try:
         with get_oltp_connection(cfg) as conn:
             conn.execute("SELECT 1").fetchone()
+            live_nodes = None
+            total_nodes = None
+            try:
+                conn.execute("SET allow_unsafe_internals = true")
+                rows = conn.execute("SELECT is_live FROM crdb_internal.gossip_nodes").fetchall()
+                total_nodes = len(rows)
+                live_nodes = sum(1 for r in rows if r[0])
+            except Exception:
+                pass
         return {
             "configured": True,
             "connected": True,
             "host": cfg.cockroach_host,
             "port": cfg.cockroach_port,
+            "hosts": cfg.effective_hosts,
             "database": cfg.cockroach_database,
+            "tls_secure": cfg.is_tls_secure,
+            "sslmode": cfg.cockroach_sslmode,
+            "live_nodes": live_nodes,
+            "total_nodes": total_nodes,
         }
     except Exception as exc:
         return {
@@ -121,7 +151,10 @@ def check_oltp_health() -> dict[str, Any]:
             "connected": False,
             "host": cfg.cockroach_host,
             "port": cfg.cockroach_port,
+            "hosts": cfg.effective_hosts,
             "database": cfg.cockroach_database,
+            "tls_secure": cfg.is_tls_secure,
+            "sslmode": cfg.cockroach_sslmode,
             "message": str(exc),
         }
 
@@ -174,15 +207,24 @@ def list_transactions(
         cur.execute(f"SELECT COUNT(*) FROM {htbl} h WHERE {where_sql}", params)
         total = cur.fetchone()[0]
 
+        # Paginasi header lebih dulu menggunakan covering index STORING (is_deleted, updated_at DESC, id),
+        # lalu hitung detail hanya untuk baris halaman ini menggunakan Composite PK (header_id, id).
         cur.execute(
             f"""
-            SELECT h.*, COUNT(d.id) FILTER (WHERE d.is_deleted = false) AS item_count
-            FROM {htbl} h
-            LEFT JOIN {dtbl} d ON d.header_id = h.id
-            WHERE {where_sql}
-            GROUP BY h.id
-            ORDER BY h.updated_at DESC, h.created_at DESC
-            LIMIT %s OFFSET %s
+            WITH page AS (
+                SELECT h.*
+                FROM {htbl} h
+                WHERE {where_sql}
+                ORDER BY h.updated_at DESC, h.id DESC
+                LIMIT %s OFFSET %s
+            )
+            SELECT p.*, (
+                SELECT COUNT(*)
+                FROM {dtbl} d
+                WHERE d.header_id = p.id AND d.is_deleted = false
+            ) AS item_count
+            FROM page p
+            ORDER BY p.updated_at DESC, p.id DESC
             """,
             params + [limit, offset],
         )
@@ -375,9 +417,10 @@ def _check_booking_stock_availability(
         requested_by_key[key] = requested_by_key.get(key, Decimal("0")) + qty_req
 
     for (sku, loc), req_qty in sorted(requested_by_key.items()):
-        # Kunci baris master_lokasi & master_produk (urutan deterministik mencegah deadlock)
+        # Validasi keberadaan lokasi & produk (tanpa FOR UPDATE agar role_operator_gudang read-only master tetap bisa booking;
+        # penguncian dilakukan pada baris trx_booking_detail & trx_shipment_detail + isolasi SERIALIZABLE CockroachDB)
         cur.execute(
-            "SELECT kode_lokasi FROM master_lokasi WHERE UPPER(TRIM(kode_lokasi)) = %s FOR UPDATE",
+            "SELECT kode_lokasi FROM master_lokasi WHERE UPPER(TRIM(kode_lokasi)) = %s",
             (loc,),
         )
         if not cur.fetchone():
@@ -385,7 +428,7 @@ def _check_booking_stock_availability(
             continue
 
         cur.execute(
-            "SELECT sku FROM master_produk WHERE UPPER(TRIM(sku)) = %s FOR UPDATE",
+            "SELECT sku FROM master_produk WHERE UPPER(TRIM(sku)) = %s",
             (sku,),
         )
         if not cur.fetchone():
@@ -436,14 +479,14 @@ def _check_shipment_stock_availability(
 
     for (sku, loc), req_qty in sorted(requested_by_key.items()):
         cur.execute(
-            "SELECT kode_lokasi FROM master_lokasi WHERE UPPER(TRIM(kode_lokasi)) = %s FOR UPDATE",
+            "SELECT kode_lokasi FROM master_lokasi WHERE UPPER(TRIM(kode_lokasi)) = %s",
             (loc,),
         )
         if not cur.fetchone():
             continue
 
         cur.execute(
-            "SELECT sku FROM master_produk WHERE UPPER(TRIM(sku)) = %s FOR UPDATE",
+            "SELECT sku FROM master_produk WHERE UPPER(TRIM(sku)) = %s",
             (sku,),
         )
         if not cur.fetchone():
@@ -511,6 +554,11 @@ def create_transaction(trx_type: str, header_data: dict[str, Any], details_data:
                 d_rows,
             )
             conn.commit()
+    except pg_errors.InsufficientPrivilege as exc:
+        raise HTTPException(
+            status_code=403,
+            detail=f"CockroachDB RBAC menolak operasi ini untuk user aktif: {exc}",
+        ) from exc
     except (pg_errors.SerializationFailure, pg_errors.DeadlockDetected) as exc:
         raise HTTPException(
             status_code=409,
@@ -571,6 +619,11 @@ def update_transaction(
                 d_rows,
             )
             conn.commit()
+    except pg_errors.InsufficientPrivilege as exc:
+        raise HTTPException(
+            status_code=403,
+            detail=f"CockroachDB RBAC menolak operasi ini untuk user aktif: {exc}",
+        ) from exc
     except (pg_errors.SerializationFailure, pg_errors.DeadlockDetected) as exc:
         raise HTTPException(
             status_code=409,

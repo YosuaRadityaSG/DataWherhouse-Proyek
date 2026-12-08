@@ -83,18 +83,24 @@ class _Conn:
 
 
 def _ddl_for_duckdb(path: Path) -> str:
-    lines = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        up = line.strip().upper()
+    stmts = []
+    for raw_stmt in path.read_text(encoding="utf-8").split(";"):
+        clean_lines = [ln for ln in raw_stmt.splitlines() if ln.strip() and not ln.strip().startswith("--")]
+        stmt = "\n".join(clean_lines).strip()
+        if not stmt:
+            continue
+        up = stmt.upper()
         if up.startswith(("CREATE DATABASE", "SET DATABASE", "CREATE INDEX")):
             continue
-        lines.append(
-            line.replace("UUID PRIMARY KEY DEFAULT gen_random_uuid()", "VARCHAR PRIMARY KEY")
+        stmts.append(
+            stmt.replace("UUID PRIMARY KEY DEFAULT gen_random_uuid()", "VARCHAR PRIMARY KEY")
+            .replace("UUID NOT NULL DEFAULT gen_random_uuid()", "VARCHAR NOT NULL")
             .replace("UUID NOT NULL", "VARCHAR NOT NULL")
             .replace("STRING", "VARCHAR")
             .replace("DEFAULT now()", "")
+            + ";"
         )
-    return "\n".join(lines)
+    return "\n".join(stmts)
 
 
 @pytest.fixture()

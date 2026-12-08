@@ -5,35 +5,43 @@
 Proyek ini membangun aplikasi dan pipeline **Data Warehouse End-to-End** untuk layanan **Jasa Penitipan & Pengelolaan Barang di Gudang (Warehouse Storage & Fulfillment Service)** — berfokus pada kuantitas unit dan berat/volume fisik penitipan (`Kg`) tanpa fitur jual-beli barang:
 
 ```text
-CockroachDB (OLTP Sumber — 21 Tabel)
-   │  ├── 9 Tabel Master, 10 Tabel Transaksi (5 Header + 5 Detail), & 2 Tabel Operasional
-   │  │   (kontrak_penyimpanan & trx_pemeriksaan)
-   │  ├── Validasi Konkurensi & Ketersediaan Stok Booking (Row-Level Lock FOR UPDATE + Serializable)
+CockroachDB 3-Node Secure Cluster (TLS verify-full, tanpa --insecure — 17 Tabel Aktif)
+   │  ├── 3 Node Terhubung (port 26257, 26258, 26259 — failover otomatis min. 2 node aktif)
+   │  ├── Optimasi DD: UUID (gen_random_uuid()), Composite PK, & Covering Index STORING (...)
+   │  ├── RBAC 4 Role DB: role_admin_gudang, role_operator_gudang, role_petugas_checker, role_etl_analyst
+   │  ├── Skala >= 1.000.000 baris OLTP (~5% data kotor) + Proteksi Konkurensi Booking (FOR UPDATE)
    │  └── [Incremental Extract via updated_at & is_deleted]
    ▼
 DuckDB Data Lake (data/warehouse_lake.duckdb)
    ├── layer raw   : data mentah + _batch_id, _ingested_at, _source_pk (idempotent upsert)
    ├── layer clean : normalisasi tanggal, trim/casing, mapping typo, validasi qty/referensi, dedup
-   └── layer meta  : etl_watermark (21 tabel), etl_log, dq_typo_mapping, dq_log, dq_rejects, dq_dirty_events
+   └── layer meta  : etl_watermark (17 tabel), etl_log, dq_typo_mapping, dq_log, dq_rejects & dq_dirty_events (histori append-only lintas batch)
    │  [ETLT: Extract -> Transform ringan -> Load ke stg -> Transform akhir SCD & Fact]
    ▼
 DuckDB Data Warehouse (data/warehouse_dw.duckdb)
    ├── schema stg  : tabel staging hasil extract & transformasi ringan (kalkulasi berat & hash MD5)
    └── schema dw   : Star Schema (dim_date, unknown member -1, SCD Tipe 2, SCD Tipe 6,
-                     5 Fact Transaksi + 2 Fact Operasional: fact_contract & fact_inspection)
-   │  [Endpoint Report DW membaca HANYA dari DW]
+                     5 Fact Aktif: fact_inbound, fact_booking, fact_shipment, fact_contract, fact_inspection
+                     + arsip dw.fact_deleted_history agar 0 data hilang)
+   │  [5 Laporan BI DW membaca HANYA dari DW]
    ▼
-Backend FastAPI (port 8000) & Frontend React + Vite (port 5173)
+Backend FastAPI (port 8000, RBAC Middleware) & Frontend React + Vite (port 5173, LAN-ready)
 ```
 
-### Ruang Lingkup Transaksi & Master
-- **5 Jenis Transaksi Penitipan Gudang (Header + Detail)**:
-  1. **Barang Masuk / Titipan Masuk (`inbound`)**: Pencatatan barang titipan yang masuk dari supplier/penitip ke lokasi rak gudang.
-  2. **Stock Opname (`stock_opname`)**: Pemeriksaan kesesuaian fisik barang titipan di rak terhadap pencatatan sistem (`qty_sistem` vs `qty_fisik` & `berat_selisih_kg`).
-  3. **Booking Barang (`booking`)**: Reservasi pengeluaran/alokasi stok barang titipan oleh pemilik/customer (dilengkapi **Proteksi Stok Terbatas & Anti Double-Booking Konkuren**).
-  4. **Sorting Sebelum Masuk Truk (`sorting`)**: Pemilahan, pengemasan koli (`no_koli`), penimbangan berat (`berat_total_kg`), dan QC di zona staging sebelum dimuat ke armada.
-  5. **Pengangkutan / Shipment (`shipment`)**: Pengiriman barang titipan menggunakan armada truk dan driver menuju lokasi tujuan (mencatat `berat_kg` dan alokasi jasa `ongkos_kirim`).
+### Ruang Lingkup Transaksi, Master, & Role RBAC
+- **3 Jenis Transaksi Utama (Header + Detail) + 2 Tabel Operasional**:
+  1. **Barang Masuk / Titipan Masuk (`inbound`)**: Pencatatan barang titipan masuk dari supplier/penitip ke lokasi rak gudang.
+  2. **Booking Barang (`booking`)**: Reservasi pengeluaran/alokasi stok barang titipan oleh pemilik/customer (dilengkapi **Proteksi Stok Terbatas & Anti Double-Booking Konkuren**).
+  3. **Pengangkutan / Shipment (`shipment`)**: Pengiriman barang titipan menggunakan armada truk dan driver menuju lokasi tujuan.
+  4. **Kontrak Penyimpanan (`kontrak_penyimpanan`)** & **Pemeriksaan Barang (`trx_pemeriksaan`)**.
 - **9 Tabel Master**: `master_warehouse`, `master_lokasi`, `master_kategori_produk`, `master_produk`, `master_supplier`, `master_customer`, `master_karyawan`, `master_kendaraan`, `master_driver`.
+- **4 Role RBAC CockroachDB (`db/oltp/03_roles_and_grants.sql`)**:
+  | Role DB | User DB | Password Demo | Hak Akses |
+  |---|---|---|---|
+  | `role_admin_gudang` | `user_admin` | `AdminGudang#2026` | Full CRUD seluruh tabel OLTP, ETL, Spam, & Report |
+  | `role_operator_gudang` | `user_operator` | `OperatorGudang#2026` | Baca master/stok/kapasitas; INSERT/UPDATE transaksi (tanpa DELETE, tanpa ubah master/kontrak) |
+  | `role_petugas_checker` | `user_checker` | `CheckerGudang#2026` | Baca master & transaksi; INSERT/UPDATE hanya `trx_pemeriksaan` |
+  | `role_etl_analyst` | `user_analyst` | `AnalystDW#2026` | Read-Only (`SELECT`) seluruh tabel OLTP untuk ETL & 5 Laporan BI |
 - **Simulasi Data Kotor ("Orang Rese" ~5%)**: Format tanggal beragam, qty negatif/nol/teks, spasi & huruf besar-kecil acak, typo nama/status, kolom wajib kosong, duplikat dokumen, satuan tidak konsisten, dan kode referensi master fiktif.
 
 ---
@@ -63,27 +71,32 @@ VITE_API_BASE_URL=http://localhost:8000/api
 
 ## 3. Cara Menjalankan Sistem (Linux Fedora 44 & Windows)
 
-### A. Langkah di Linux (Fedora 44)
-Pastikan instance CockroachDB aktif (`cockroach start-single-node --insecure --listen-addr=127.0.0.1:26257`) lalu jalankan dari root proyek:
+### A. Langkah di Linux (Fedora 44) & macOS — Cluster 3-Node Secure (Tanpa `--insecure`)
+Jalankan dari root proyek:
 
 ```bash
-cp .env.example .env
-# Edit .env sesuai koneksi CockroachDB Anda
-
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-
 cd frontend && npm install && cd ..
 
-python scripts/seed_oltp.py --reset
-python -m etl.run_pipeline
-python -m etl.run_pipeline        # Bukti idempotensi: 0 baris ditarik
-python scripts/simulate_changes.py
-python -m etl.run_pipeline        # Versi SCD2/SCD6 bertambah + As-Of Join
+# Terminal 1 — Nyalakan Cluster 3-Node Secure TLS (otomatis buat CA, cert node/client, init, & tulis .env)
+python scripts/cluster_manage.py serve
 
-# Jalankan Backend (Terminal 1) & Frontend (Terminal 2)
-uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+# Terminal 2 — Seed >= 1.000.000 baris OLTP (5% kotor) & jalankan ETL
+python scripts/seed_oltp.py --reset               # default 120.000 header/trx (~1.080.000 baris OLTP)
+python -m etl.run_pipeline                        # ETL #1: OLTP -> Data Lake -> DW
+python -m etl.run_pipeline                        # ETL #2: Bukti idempotensi (0 baris ditarik)
+python scripts/simulate_changes.py                # Simulasi perubahan master SCD2/SCD6 + soft-delete
+python -m etl.run_pipeline                        # ETL #3: Versi SCD baru + histori DQ lintas batch
+
+# Uji Failover (1 node dimatikan -> 2 node tetap aktif, aplikasi tetap jalan!)
+python scripts/cluster_manage.py stop --nodes 3
+python scripts/cluster_manage.py status
+python scripts/cluster_manage.py start --nodes 3
+
+# Jalankan Backend (Terminal 2) & Frontend LAN-ready (Terminal 3)
+uvicorn backend.main:app --host 0.0.0.0 --port 8000
 cd frontend && npm run dev
 ```
 

@@ -86,7 +86,9 @@ def compute_reconciliation(settings: Settings | None = None) -> dict[str, Any]:
             }
 
         total_rejects_all = lc.execute("SELECT COUNT(*) FROM meta.dq_rejects WHERE is_resolved = FALSE").fetchone()[0]
+        total_rejects_resolved = lc.execute("SELECT COUNT(*) FROM meta.dq_rejects WHERE is_resolved = TRUE").fetchone()[0]
         total_dirty_fixed_events = lc.execute("SELECT COUNT(*) FROM meta.dq_dirty_events").fetchone()[0]
+        archived_deleted_facts = dc.execute("SELECT COUNT(*) FROM dw.fact_deleted_history").fetchone()[0]
         return {
             "per_transaction": per_trx,
             "operational": op_reconciliation,
@@ -96,7 +98,9 @@ def compute_reconciliation(settings: Settings | None = None) -> dict[str, Any]:
                 "rejected_details": sum_reject_det,
                 "dw_fact_rows": sum_fact,
                 "dw_operational_fact_rows": sum(v["dw_fact_rows"] for v in op_reconciliation.values()),
+                "archived_deleted_facts": archived_deleted_facts,
                 "total_dq_rejects_all_levels": total_rejects_all,
+                "total_dq_rejects_resolved_history": total_rejects_resolved,
                 "total_dirty_attr_fixed": total_dirty_fixed_events,
                 "fact_equals_clean": sum_fact == sum_clean_det and all(v["fact_equals_clean"] for v in op_reconciliation.values()),
                 "detail_diff_equals_detail_rejects": (sum_raw_det - sum_fact) == sum_reject_det and all(v["diff_equals_rejects"] for v in op_reconciliation.values()),
@@ -130,7 +134,7 @@ def run_full_pipeline(force_reprocess: bool = False, settings: Settings | None =
 
             # Jalankan cleaning & ETLT hanya jika ada data baru/berubah atau force_reprocess
             if rows_extracted > 0 or force_reprocess:
-                clean_res = clean_lake_layer(batch_id=batch_id, settings=cfg)
+                clean_res = clean_lake_layer(batch_id=batch_id, settings=cfg, force_reprocess=force_reprocess)
                 dw_res = run_dw_etlt(batch_id=batch_id, settings=cfg)
                 rows_cleaned = sum(v["clean_details"] for v in clean_res["transactions"].values()) + sum(
                     v["clean_rows"] for v in clean_res.get("operational", {}).values()

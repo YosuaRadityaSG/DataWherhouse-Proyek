@@ -1,4 +1,8 @@
-"""Langkah 1 ETL: Incremental Extract dari CockroachDB (OLTP) ke DuckDB Data Lake (layer raw)."""
+"""Langkah 1 ETL: Incremental Extract dari CockroachDB (OLTP) ke DuckDB Data Lake (layer raw).
+
+Menggunakan keyset pagination bertahap (chunk 50.000 baris) + INSERT OR REPLACE
+agar ekstraksi >= 1.000.000 baris berjalan hemat RAM dan tetap idempoten.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,8 @@ import duckdb
 
 from etl.config import Settings, get_settings
 from etl.db_init import ALL_OLTP_TABLES, bulk_insert_duckdb, get_lake_connection, get_oltp_connection
+
+EXTRACT_CHUNK_SIZE = 50000
 
 
 def _get_watermark(lake_conn: duckdb.DuckDBPyConnection, table_name: str) -> tuple[datetime | None, str | None]:
@@ -38,6 +44,7 @@ def extract_incremental_to_lake(
     settings: Settings | None = None,
     oltp_conn=None,
     lake_conn: duckdb.DuckDBPyConnection | None = None,
+    chunk_size: int = EXTRACT_CHUNK_SIZE,
 ) -> dict[str, Any]:
     """Menarik perubahan data (insert, update, soft-delete) secara incremental ke raw.*."""
     cfg = settings or get_settings()
@@ -56,30 +63,114 @@ def extract_incremental_to_lake(
 
     try:
         for table_name in ALL_OLTP_TABLES:
-            last_upd, last_pk = _get_watermark(lake_conn, table_name)
+            cur_upd, cur_pk = _get_watermark(lake_conn, table_name)
 
-            with oltp_conn.cursor() as cur:
-                if last_upd is None:
-                    cur.execute(f"SELECT * FROM {table_name} ORDER BY updated_at ASC, id ASC")
-                else:
-                    cur.execute(
-                        f"""
-                        SELECT * FROM {table_name}
-                        WHERE (updated_at > %s)
-                           OR (updated_at = %s AND id::STRING > %s)
-                        ORDER BY updated_at ASC, id ASC
-                        """,
-                        (last_upd, last_upd, last_pk or ""),
+            # Ambil nama kolom target pada tabel raw di DuckDB sekali per tabel
+            raw_cols_info = lake_conn.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'raw' AND table_name = ?
+                ORDER BY ordinal_position
+                """,
+                [table_name],
+            ).fetchall()
+            raw_cols = [r[0] for r in raw_cols_info]
+
+            table_extracted = 0
+
+            while True:
+                with oltp_conn.cursor() as cur:
+                    if cur_upd is None:
+                        cur.execute(
+                            f"SELECT * FROM {table_name} ORDER BY updated_at ASC, id ASC LIMIT %s",
+                            (chunk_size,),
+                        )
+                    else:
+                        cur.execute(
+                            f"""
+                            SELECT * FROM {table_name}
+                            WHERE (updated_at > %s)
+                               OR (updated_at = %s AND id::STRING > %s)
+                            ORDER BY updated_at ASC, id ASC
+                            LIMIT %s
+                            """,
+                            (cur_upd, cur_upd, cur_pk or "", chunk_size),
+                        )
+                    rows = cur.fetchall()
+                    src_cols = [desc.name for desc in cur.description]
+
+                batch_count = len(rows)
+                if batch_count == 0:
+                    break
+
+                idx_id = src_cols.index("id")
+                idx_upd = src_cols.index("updated_at")
+                col_pos = {name: i for i, name in enumerate(src_cols)}
+
+                prepared_rows = []
+                max_upd = cur_upd
+                max_pk = cur_pk
+
+                for r in rows:
+                    source_pk = str(r[idx_id])
+                    row_upd = r[idx_upd]
+                    if max_upd is None or row_upd > max_upd or (row_upd == max_upd and source_pk > (max_pk or "")):
+                        max_upd = row_upd
+                        max_pk = source_pk
+
+                    out_row = []
+                    for rc in raw_cols:
+                        if rc == "_source_pk":
+                            out_row.append(source_pk)
+                        elif rc == "_batch_id":
+                            out_row.append(batch_id)
+                        elif rc == "_ingested_at":
+                            out_row.append(ingested_at)
+                        else:
+                            out_row.append(_serialize_raw_value(rc, r[col_pos[rc]]))
+                    prepared_rows.append(tuple(out_row))
+
+                # Upsert idempoten di DuckDB raw.* berdasarkan _source_pk (PRIMARY KEY)
+                lake_conn.execute("BEGIN TRANSACTION")
+                try:
+                    bulk_insert_duckdb(
+                        lake_conn,
+                        f"raw.{table_name}",
+                        prepared_rows,
+                        columns=raw_cols,
+                        or_replace=True,
                     )
-                rows = cur.fetchall()
-                src_cols = [desc.name for desc in cur.description]
+                    prev_total_row = lake_conn.execute(
+                        "SELECT COALESCE(total_rows_extracted, 0) FROM meta.etl_watermark WHERE source_table = ?",
+                        [table_name],
+                    ).fetchone()
+                    prev_total = prev_total_row[0] if prev_total_row else 0
 
-            count = len(rows)
-            per_table_counts[table_name] = count
-            total_extracted += count
+                    lake_conn.execute(
+                        """
+                        INSERT OR REPLACE INTO meta.etl_watermark
+                        (source_table, last_updated_at, last_source_pk, last_batch_id, rows_extracted_last, total_rows_extracted, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [table_name, max_upd, max_pk, batch_id, table_extracted + batch_count, prev_total + batch_count, ingested_at],
+                    )
+                    lake_conn.execute("COMMIT")
+                except Exception:
+                    lake_conn.execute("ROLLBACK")
+                    raise
 
-            if count == 0:
-                # Daftarkan baris watermark awal (0 baris) bila tabel belum tercatat agar seluruh 21 tabel terlihat di UI
+                table_extracted += batch_count
+                cur_upd = max_upd
+                cur_pk = max_pk
+
+                if batch_count < chunk_size:
+                    break
+
+            per_table_counts[table_name] = table_extracted
+            total_extracted += table_extracted
+
+            if table_extracted == 0:
                 has_wm = lake_conn.execute(
                     "SELECT 1 FROM meta.etl_watermark WHERE source_table = ?",
                     [table_name],
@@ -93,82 +184,6 @@ def extract_incremental_to_lake(
                         """,
                         [table_name, batch_id, ingested_at],
                     )
-                continue
-
-            # Ambil nama kolom target pada tabel raw di DuckDB
-            raw_cols_info = lake_conn.execute(
-                """
-                SELECT column_name
-                FROM information_schema.columns
-                WHERE table_schema = 'raw' AND table_name = ?
-                ORDER BY ordinal_position
-                """,
-                [table_name],
-            ).fetchall()
-            raw_cols = [r[0] for r in raw_cols_info]
-
-            idx_id = src_cols.index("id")
-            idx_upd = src_cols.index("updated_at")
-            col_pos = {name: i for i, name in enumerate(src_cols)}
-
-            prepared_rows = []
-            max_upd = last_upd
-            max_pk = last_pk
-
-            for r in rows:
-                source_pk = str(r[idx_id])
-                row_upd = r[idx_upd]
-                if max_upd is None or row_upd > max_upd or (row_upd == max_upd and source_pk > (max_pk or "")):
-                    max_upd = row_upd
-                    max_pk = source_pk
-
-                out_row = []
-                for rc in raw_cols:
-                    if rc == "_source_pk":
-                        out_row.append(source_pk)
-                    elif rc == "_batch_id":
-                        out_row.append(batch_id)
-                    elif rc == "_ingested_at":
-                        out_row.append(ingested_at)
-                    else:
-                        out_row.append(_serialize_raw_value(rc, r[col_pos[rc]]))
-                prepared_rows.append(tuple(out_row))
-
-            placeholders = ", ".join(["?"] * len(raw_cols))
-            col_list_sql = ", ".join(raw_cols)
-
-            # Upsert idempoten di DuckDB raw.* berdasarkan _source_pk
-            lake_conn.execute("BEGIN TRANSACTION")
-            try:
-                lake_conn.execute("DROP TABLE IF EXISTS temp._tmp_raw_stage")
-                lake_conn.execute(f"CREATE TEMP TABLE _tmp_raw_stage AS SELECT * FROM raw.{table_name} LIMIT 0")
-                bulk_insert_duckdb(lake_conn, "_tmp_raw_stage", prepared_rows, columns=raw_cols)
-                lake_conn.execute(
-                    f"DELETE FROM raw.{table_name} WHERE _source_pk IN (SELECT _source_pk FROM _tmp_raw_stage)"
-                )
-                lake_conn.execute(
-                    f"INSERT INTO raw.{table_name} ({col_list_sql}) SELECT {col_list_sql} FROM _tmp_raw_stage"
-                )
-                lake_conn.execute("DROP TABLE IF EXISTS temp._tmp_raw_stage")
-
-                prev_total_row = lake_conn.execute(
-                    "SELECT COALESCE(total_rows_extracted, 0) FROM meta.etl_watermark WHERE source_table = ?",
-                    [table_name],
-                ).fetchone()
-                prev_total = prev_total_row[0] if prev_total_row else 0
-
-                lake_conn.execute(
-                    """
-                    INSERT OR REPLACE INTO meta.etl_watermark
-                    (source_table, last_updated_at, last_source_pk, last_batch_id, rows_extracted_last, total_rows_extracted, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [table_name, max_upd, max_pk, batch_id, count, prev_total + count, ingested_at],
-                )
-                lake_conn.execute("COMMIT")
-            except Exception:
-                lake_conn.execute("ROLLBACK")
-                raise
 
         return {
             "batch_id": batch_id,

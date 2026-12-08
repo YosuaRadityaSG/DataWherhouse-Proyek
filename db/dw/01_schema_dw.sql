@@ -348,6 +348,18 @@ CREATE TABLE IF NOT EXISTS dw.fact_inspection (
     _loaded_at TIMESTAMPTZ NOT NULL
 );
 
+-- Arsip historis baris Fact yang di-soft-delete di OLTP (menjamin 0 data hilang di DW)
+CREATE TABLE IF NOT EXISTS dw.fact_deleted_history (
+    archive_id VARCHAR PRIMARY KEY,
+    fact_table VARCHAR NOT NULL,
+    source_pk VARCHAR NOT NULL,
+    no_dokumen VARCHAR,
+    trx_timestamp TIMESTAMPTZ,
+    archived_at TIMESTAMPTZ NOT NULL,
+    archived_batch_id VARCHAR NOT NULL,
+    reason VARCHAR NOT NULL
+);
+
 -- =============================================================================
 -- BAGIAN C: TABEL STAGING DW (Pola ETLT)
 -- =============================================================================

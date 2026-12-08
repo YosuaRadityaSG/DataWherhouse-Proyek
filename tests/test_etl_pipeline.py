@@ -71,23 +71,27 @@ def _create_oltp_test_db(path: Path) -> duckdb.DuckDBPyConnection:
     """Membuat skema OLTP tiruan (01 + 02 operasional) di DuckDB untuk simulasi sumber CockroachDB."""
     oltp_dir = Path(__file__).resolve().parent.parent / "db" / "oltp"
     ddl_paths = [oltp_dir / "01_schema_oltp.sql", oltp_dir / "02_schema_operasional.sql"]
-    lines = []
+    stmts = []
     for ddl_path in ddl_paths:
         raw_sql = ddl_path.read_text(encoding="utf-8")
-        # Adaptasi sintaks spesifik CockroachDB ke DuckDB untuk tabel sumber uji
-        for line in raw_sql.splitlines():
-            up = line.strip().upper()
-            if up.startswith("CREATE DATABASE") or up.startswith("SET DATABASE") or up.startswith("CREATE INDEX"):
+        for raw_stmt in raw_sql.split(";"):
+            clean_lines = [ln for ln in raw_stmt.splitlines() if ln.strip() and not ln.strip().startswith("--")]
+            stmt = "\n".join(clean_lines).strip()
+            if not stmt:
+                continue
+            up = stmt.upper()
+            if up.startswith(("CREATE DATABASE", "SET DATABASE", "CREATE INDEX")):
                 continue
             cleaned = (
-                line.replace("UUID PRIMARY KEY DEFAULT gen_random_uuid()", "VARCHAR PRIMARY KEY")
+                stmt.replace("UUID PRIMARY KEY DEFAULT gen_random_uuid()", "VARCHAR PRIMARY KEY")
+                .replace("UUID NOT NULL DEFAULT gen_random_uuid()", "VARCHAR NOT NULL")
                 .replace("UUID NOT NULL", "VARCHAR NOT NULL")
                 .replace("STRING", "VARCHAR")
                 .replace("DEFAULT now()", "")
             )
-            lines.append(cleaned)
+            stmts.append(cleaned + ";")
     conn = duckdb.connect(str(path))
-    conn.execute("\n".join(lines))
+    conn.execute("\n".join(stmts))
     return conn
 
 

@@ -73,7 +73,7 @@ export default function DataQualityPage() {
           label="Baris Ditolak (dq_rejects)"
           value={formatNumber(summary.total_rejected_rows || 0)}
           tone="err"
-          sub="Gagal validasi / duplikat / referensi fiktif"
+          sub={`Histori tersimpan: ${formatNumber(summary.total_historical_rejects || summary.total_rejected_rows || 0)} (${formatNumber(summary.total_resolved_rejects || 0)} terselesaikan)`}
         />
         <Kpi
           icon={ShieldCheck}

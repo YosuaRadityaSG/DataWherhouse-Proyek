@@ -433,13 +433,34 @@ def _apply_scd6_product(dw_conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
     return {"inserted": int(new_cnt), "new_versions": int(new_versions)}
 
 
-def _load_facts_as_of(dw_conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
-    """Transform akhir di DW: memuat 5 fact table via As-Of Join terhadap dimensi SCD, fallback -1."""
+def _load_facts_as_of(dw_conn: duckdb.DuckDBPyConnection, batch_id: str) -> dict[str, int]:
+    """Transform akhir di DW: memuat fact table via As-Of Join terhadap dimensi SCD, fallback -1.
+
+    Baris yang di-soft-delete di OLTP diarsipkan ke dw.fact_deleted_history terlebih dahulu
+    sebelum dikeluarkan dari fact aktif sehingga tidak ada data historis yang hilang.
+    """
     loaded_at = datetime.now(tz=timezone.utc)
     fact_counts: dict[str, int] = {}
 
-    # Hapus fact yang sudah di-soft-delete atau tertolak di clean lake
+    # Arsipkan lalu keluarkan fact yang sudah di-soft-delete atau tertolak di clean lake
     for trx_type in TRANSACTION_TYPES:
+        dw_conn.execute(
+            f"""
+            INSERT OR IGNORE INTO dw.fact_deleted_history
+            SELECT
+                md5(concat_ws('|', 'fact_{trx_type}', source_detail_pk, ?)),
+                'dw.fact_{trx_type}',
+                source_detail_pk,
+                no_dokumen,
+                trx_timestamp,
+                ?,
+                ?,
+                'Soft-deleted di OLTP atau tidak aktif di layer clean'
+            FROM dw.fact_{trx_type}
+            WHERE source_detail_pk NOT IN (SELECT source_detail_pk FROM stg.fact_{trx_type}_src)
+            """,
+            [batch_id, loaded_at, batch_id],
+        )
         dw_conn.execute(
             f"""
             DELETE FROM dw.fact_{trx_type}
@@ -448,9 +469,43 @@ def _load_facts_as_of(dw_conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
         )
     dw_conn.execute(
         """
+        INSERT OR IGNORE INTO dw.fact_deleted_history
+        SELECT
+            md5(concat_ws('|', 'fact_contract', source_contract_pk, ?)),
+            'dw.fact_contract',
+            source_contract_pk,
+            no_kontrak,
+            trx_timestamp,
+            ?,
+            ?,
+            'Soft-deleted di OLTP atau tidak aktif di layer clean'
+        FROM dw.fact_contract
+        WHERE source_contract_pk NOT IN (SELECT source_contract_pk FROM stg.fact_contract_src)
+        """,
+        [batch_id, loaded_at, batch_id],
+    )
+    dw_conn.execute(
+        """
         DELETE FROM dw.fact_contract
         WHERE source_contract_pk NOT IN (SELECT source_contract_pk FROM stg.fact_contract_src)
         """
+    )
+    dw_conn.execute(
+        """
+        INSERT OR IGNORE INTO dw.fact_deleted_history
+        SELECT
+            md5(concat_ws('|', 'fact_inspection', source_inspection_pk, ?)),
+            'dw.fact_inspection',
+            source_inspection_pk,
+            no_dokumen,
+            trx_timestamp,
+            ?,
+            ?,
+            'Soft-deleted di OLTP atau tidak aktif di layer clean'
+        FROM dw.fact_inspection
+        WHERE source_inspection_pk NOT IN (SELECT source_inspection_pk FROM stg.fact_inspection_src)
+        """,
+        [batch_id, loaded_at, batch_id],
     )
     dw_conn.execute(
         """
@@ -646,7 +701,7 @@ def run_dw_etlt(
                     scd_stats[spec["dim_table"]] = _apply_scd2(dw_conn, spec)
                 scd_stats["dw.dim_product"] = _apply_scd6_product(dw_conn)
 
-                fact_counts = _load_facts_as_of(dw_conn)
+                fact_counts = _load_facts_as_of(dw_conn, batch_id=batch_id)
                 dw_conn.execute("COMMIT")
             except Exception:
                 dw_conn.execute("ROLLBACK")

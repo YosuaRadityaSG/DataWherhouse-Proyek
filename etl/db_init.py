@@ -45,10 +45,15 @@ OPERATIONAL_TABLES: list[str] = ["kontrak_penyimpanan", "trx_pemeriksaan"]
 ALL_OLTP_TABLES: list[str] = MASTER_TABLES + TRX_HEADER_TABLES + TRX_DETAIL_TABLES + OPERATIONAL_TABLES
 
 
-def get_oltp_connection(settings: Settings | None = None) -> psycopg.Connection:
-    """Membuka koneksi ke CockroachDB berdasarkan konfigurasi .env."""
+def get_oltp_connection(
+    settings: Settings | None = None,
+    db_user: str | None = None,
+    db_password: str | None = None,
+) -> psycopg.Connection:
+    """Membuka koneksi ke CockroachDB (multi-node TLS / role user) berdasarkan konfigurasi .env."""
     cfg = settings or get_settings()
-    return psycopg.connect(cfg.cockroach_dsn, autocommit=False)
+    dsn = cfg.build_cockroach_dsn(user=db_user, password=db_password)
+    return psycopg.connect(dsn, autocommit=False)
 
 
 def get_lake_connection(
@@ -110,11 +115,13 @@ def bulk_insert_duckdb(
     rows: list[tuple],
     columns: list[str] | None = None,
     chunk_size: int = 250,
+    or_replace: bool = False,
 ) -> int:
     """Menyisipkan banyak baris ke DuckDB secara cepat via read_csv sementara (atau VALUES untuk batch kecil)."""
     if not rows:
         return 0
 
+    insert_kw = "INSERT OR REPLACE INTO" if or_replace else "INSERT INTO"
     col_part = f" ({', '.join(columns)})" if columns else ""
 
     if len(rows) <= 30:
@@ -122,7 +129,7 @@ def bulk_insert_duckdb(
         row_ph = "(" + ",".join(["?"] * num_cols) + ")"
         values_sql = ",".join([row_ph] * len(rows))
         flat_params = [val for r in rows for val in r]
-        conn.execute(f"INSERT INTO {table_ref}{col_part} VALUES {values_sql}", flat_params)
+        conn.execute(f"{insert_kw} {table_ref}{col_part} VALUES {values_sql}", flat_params)
         return len(rows)
 
     desc_rows = conn.execute(f"DESCRIBE {table_ref}").fetchall()
@@ -145,7 +152,7 @@ def bulk_insert_duckdb(
         escaped_file = tmp_path.as_posix().replace("'", "''")
         conn.execute(
             f"""
-            INSERT INTO {table_ref}{col_part}
+            {insert_kw} {table_ref}{col_part}
             SELECT * FROM read_csv(
                 '{escaped_file}',
                 header=false,
@@ -216,32 +223,37 @@ def init_dw_schema(settings: Settings | None = None) -> None:
         _INITIALIZED_DW_PATHS.add(dw_path)
 
 
-def init_oltp_schema(settings: Settings | None = None) -> None:
-    """Menjalankan DDL OLTP pada CockroachDB."""
+def _split_sql_statements(sql_text: str) -> list[str]:
+    stmts: list[str] = []
+    for raw in sql_text.split(";"):
+        lines = [ln for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("--")]
+        stmt = "\n".join(lines).strip()
+        if not stmt:
+            continue
+        up = stmt.upper()
+        if up.startswith("CREATE DATABASE") or up.startswith("SET DATABASE"):
+            continue
+        stmts.append(stmt)
+    return stmts
+
+
+def init_oltp_schema(settings: Settings | None = None, apply_roles: bool = True) -> None:
+    """Menjalankan DDL OLTP (tabel, Composite PK, STORING index, dan RBAC roles) pada CockroachDB."""
     cfg = settings or get_settings()
     ddl_paths = [
         PROJECT_ROOT / "db" / "oltp" / "01_schema_oltp.sql",
         PROJECT_ROOT / "db" / "oltp" / "02_schema_operasional.sql",
     ]
-    sql_text = ";\n".join(p.read_text(encoding="utf-8") for p in ddl_paths)
-    # CockroachDB membutuhkan CREATE DATABASE di luar transaksi eksplisit atau autocommit=True
-    # Gunakan koneksi ke database default 'defaultdb' atau 'postgres' dulu untuk CREATE DATABASE
-    with psycopg.connect(
-        f"postgresql://{cfg.cockroach_user}"
-        + (f":{cfg.cockroach_password}" if cfg.cockroach_password else "")
-        + f"@{cfg.cockroach_host}:{cfg.cockroach_port}/defaultdb?sslmode={cfg.cockroach_sslmode}",
-        autocommit=True,
-    ) as admin_conn:
+    roles_path = PROJECT_ROOT / "db" / "oltp" / "03_roles_and_grants.sql"
+    if apply_roles and roles_path.exists():
+        ddl_paths.append(roles_path)
+
+    # CockroachDB membutuhkan CREATE DATABASE di luar transaksi eksplisit (autocommit=True)
+    with psycopg.connect(cfg.build_cockroach_dsn(database="defaultdb"), autocommit=True) as admin_conn:
         admin_conn.execute(f"CREATE DATABASE IF NOT EXISTS {cfg.cockroach_database}")
 
     with psycopg.connect(cfg.cockroach_dsn, autocommit=True) as conn:
-        # Lewati baris CREATE DATABASE / SET database jika nama database disesuaikan lewat .env
-        statements = [
-            stmt.strip()
-            for stmt in sql_text.split(";")
-            if stmt.strip()
-            and not stmt.strip().upper().startswith("CREATE DATABASE")
-            and not stmt.strip().upper().startswith("SET DATABASE")
-        ]
-        for stmt in statements:
-            conn.execute(stmt)
+        for path in ddl_paths:
+            sql_text = path.read_text(encoding="utf-8").replace("__DB_NAME__", cfg.cockroach_database)
+            for stmt in _split_sql_statements(sql_text):
+                conn.execute(stmt)

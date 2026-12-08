@@ -101,13 +101,33 @@ def ensure_extra_tables() -> None:
     global _EXTRA_TABLES_READY
     if _EXTRA_TABLES_READY:
         return
+    conn = _open_oltp()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM information_schema.tables
+                WHERE table_schema IN ('public', 'main')
+                  AND table_name IN ('kontrak_penyimpanan', 'trx_pemeriksaan')
+                """
+            )
+            row = cur.fetchone()
+            if row and int(row[0]) >= 2:
+                _EXTRA_TABLES_READY = True
+                return
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
     sql_text = (PROJECT_ROOT / "db" / "oltp" / "02_schema_operasional.sql").read_text(encoding="utf-8")
     statements = [
         s.strip()
         for s in sql_text.split(";")
         if s.strip() and not all(line.strip().startswith("--") or not line.strip() for line in s.strip().splitlines())
     ]
-    conn = _open_oltp()
+    conn = _open_oltp(force_admin=True)
     try:
         conn.autocommit = True
         for stmt in statements:
@@ -174,15 +194,57 @@ _MOVEMENT_SQL = {
 }
 
 
-def _load_movements(cur, sku_filter: str | None = None) -> list[dict[str, Any]]:
-    """Membaca seluruh baris pergerakan stok aktif (bukan BATAL & bukan soft-delete)."""
-    out: list[dict[str, Any]] = []
-    for kind, (htbl, dtbl, loc_col, qty_col, date_col, wh_col, st_col) in _MOVEMENT_SQL.items():
+def _query_stock_summary(
+    cur,
+    sku_filter: str | None = None,
+    exclude_header_id: str | None = None,
+) -> dict[tuple[str, str], dict[str, float]]:
+    """Agregasi stok langsung di SQL (memanfaatkan index STORING & Composite PK) agar cepat di >=1 juta baris."""
+    agg: dict[tuple[str, str], dict[str, float]] = {}
+    cancel_sql = ", ".join(f"'{s}'" for s in sorted(CANCEL_STATUSES))
+
+    for kind, (htbl, dtbl, loc_col, qty_col, _date_col, _wh_col, st_col) in _MOVEMENT_SQL.items():
         params: list[Any] = []
         extra = ""
         if sku_filter:
-            extra = " AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s"
+            extra += " AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s"
             params.append(sku_filter)
+        if exclude_header_id:
+            extra += " AND h.id <> %s"
+            params.append(exclude_header_id)
+
+        cur.execute(
+            f"""
+            SELECT
+                UPPER(TRIM(COALESCE(d.sku, ''))) AS sku,
+                UPPER(TRIM(COALESCE({loc_col}, ''))) AS kode_lokasi,
+                TRIM(COALESCE({qty_col}, '')) AS qty_raw,
+                COUNT(*) AS cnt
+            FROM {dtbl} d
+            JOIN {htbl} h ON d.header_id = h.id
+            WHERE h.is_deleted = false
+              AND d.is_deleted = false
+              AND UPPER(TRIM(COALESCE({st_col}, ''))) NOT IN ({cancel_sql}){extra}
+            GROUP BY 1, 2, 3
+            """,
+            params,
+        )
+        for sku_val, loc_val, qty_raw, cnt in cur.fetchall():
+            if not sku_val or not loc_val:
+                continue
+            q = _extract_positive_qty_oltp(qty_raw)
+            if q is None:
+                continue
+            slot = agg.setdefault((sku_val, loc_val), {"masuk": 0.0, "keluar": 0.0, "booking": 0.0})
+            slot[kind] += float(q) * int(cnt)
+    return agg
+
+
+def _load_recent_movements(cur, sku_filter: str, limit: int = 30) -> list[dict[str, Any]]:
+    """Mengambil riwayat pergerakan stok terbaru untuk 1 SKU (dibatasi LIMIT agar ringan pada 1 juta baris)."""
+    out: list[dict[str, Any]] = []
+    cancel_sql = ", ".join(f"'{s}'" for s in sorted(CANCEL_STATUSES))
+    for kind, (htbl, dtbl, loc_col, qty_col, date_col, wh_col, st_col) in _MOVEMENT_SQL.items():
         cur.execute(
             f"""
             SELECT d.sku, {loc_col} AS kode_lokasi, {qty_col} AS qty, h.id AS header_id,
@@ -190,13 +252,16 @@ def _load_movements(cur, sku_filter: str | None = None) -> list[dict[str, Any]]:
                    {st_col} AS status, h.updated_at
             FROM {dtbl} d
             JOIN {htbl} h ON d.header_id = h.id
-            WHERE h.is_deleted = false AND d.is_deleted = false{extra}
+            WHERE h.is_deleted = false
+              AND d.is_deleted = false
+              AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
+              AND UPPER(TRIM(COALESCE({st_col}, ''))) NOT IN ({cancel_sql})
+            ORDER BY h.updated_at DESC
+            LIMIT %s
             """,
-            params,
+            (sku_filter, limit),
         )
         for r in _rows(cur):
-            if _norm(r["status"]) in CANCEL_STATUSES:
-                continue
             qty = _extract_positive_qty_oltp(r["qty"])
             if qty is None:
                 continue
@@ -214,21 +279,7 @@ def _load_movements(cur, sku_filter: str | None = None) -> list[dict[str, Any]]:
                     "updated_at": r["updated_at"],
                 }
             )
-    return out
-
-
-def _aggregate_stock(
-    movements: list[dict[str, Any]], exclude_header_id: str | None = None
-) -> dict[tuple[str, str], dict[str, float]]:
-    agg: dict[tuple[str, str], dict[str, float]] = {}
-    for m in movements:
-        if exclude_header_id and m["header_id"] == exclude_header_id:
-            continue
-        if not m["sku"] or not m["kode_lokasi"]:
-            continue
-        slot = agg.setdefault((m["sku"], m["kode_lokasi"]), {"masuk": 0.0, "keluar": 0.0, "booking": 0.0})
-        slot[m["jenis"]] += m["qty"]
-    return agg
+    return sorted(out, key=lambda m: m["updated_at"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:limit]
 
 
 def _stok(slot: dict[str, float]) -> float:
@@ -271,7 +322,7 @@ def list_products(
     with _open_oltp() as conn, conn.cursor() as cur:
         products = _load_products(cur)
         categories = _load_categories(cur)
-        stock = _aggregate_stock(_load_movements(cur))
+        stock = _query_stock_summary(cur)
 
     stok_by_sku: dict[str, dict[str, Any]] = {}
     for (sku, loc), slot in stock.items():
@@ -396,7 +447,7 @@ def list_stock_items(search: str | None = None, kode_warehouse: str | None = Non
     with _open_oltp() as conn, conn.cursor() as cur:
         products = _load_products(cur)
         masters = _load_masters_from_oltp(conn)
-        stock = _aggregate_stock(_load_movements(cur))
+        stock = _query_stock_summary(cur)
 
     loc_wh = {_norm(l["kode_lokasi"]): _norm(l["kode_warehouse"]) for l in masters["master_lokasi"]}
     wh_filter = _norm(kode_warehouse)
@@ -456,7 +507,8 @@ def get_stock_item_detail(sku: str) -> dict[str, Any]:
     with _open_oltp() as conn, conn.cursor() as cur:
         products = _load_products(cur)
         masters = _load_masters_from_oltp(conn)
-        movements = _load_movements(cur, sku_filter=sku_n)
+        stock = _query_stock_summary(cur, sku_filter=sku_n)
+        riwayat = _load_recent_movements(cur, sku_filter=sku_n, limit=30)
 
     product = next((p for p in products if _norm(p["sku"]) == sku_n), None)
     if not product:
@@ -465,7 +517,6 @@ def get_stock_item_detail(sku: str) -> dict[str, Any]:
     loc_map = {_norm(l["kode_lokasi"]): l for l in masters["master_lokasi"]}
     wh_map = {_norm(w["kode_warehouse"]): w for w in masters["master_warehouse"]}
     berat = _f(product["berat_kg"])
-    stock = _aggregate_stock(movements)
 
     lokasi_rows = []
     per_wh: dict[str, dict[str, Any]] = {}
@@ -519,7 +570,6 @@ def get_stock_item_detail(sku: str) -> dict[str, Any]:
             w["jumlah_lokasi"] += 1
 
     lokasi_rows.sort(key=lambda r: (-r["stok"], r["kode_warehouse"], r["kode_lokasi"]))
-    riwayat = sorted(movements, key=lambda m: m["updated_at"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:30]
 
     total_stok = sum(r["stok"] for r in lokasi_rows)
     return {
@@ -574,7 +624,7 @@ def get_capacity_report(kode_warehouse: str | None = None) -> dict[str, Any]:
     ensure_extra_tables()
     with _open_oltp() as conn, conn.cursor() as cur:
         masters = _load_masters_from_oltp(conn)
-        stock = _aggregate_stock(_load_movements(cur))
+        stock = _query_stock_summary(cur)
         contracts = [_enrich_contract(c) for c in _load_contracts(cur)]
 
     terpakai_loc: dict[str, float] = {}
@@ -1019,7 +1069,8 @@ def run_auto_check(
     }
 
     with conn.cursor() as cur:
-        movements = _load_movements(cur)
+        stock_all = _query_stock_summary(cur)
+        stock = _query_stock_summary(cur, exclude_header_id=exclude_header_id) if exclude_header_id else stock_all
         no_dok = _norm(header.get("no_dokumen"))
         dup_ids: list[str] = []
         if no_dok:
@@ -1029,9 +1080,8 @@ def run_auto_check(
             )
             dup_ids = [str(r[0]) for r in cur.fetchall() if str(r[0]) != (exclude_header_id or "")]
 
-    stock = _aggregate_stock(movements, exclude_header_id=exclude_header_id)
     used_by_loc: dict[str, float] = {}
-    for (sku, loc), slot in _aggregate_stock(movements).items():
+    for (sku, loc), slot in stock_all.items():
         used_by_loc[loc] = used_by_loc.get(loc, 0.0) + _stok(slot)
 
     # ---------------- Header ----------------
@@ -1335,11 +1385,23 @@ def get_checks_overview(limit: int = 50) -> dict[str, Any]:
         )
         all_checks = [c for c in _rows(cur) if c["trx_type"] in TRX_CRUD_SPEC]
         for trx_type, spec in TRX_CRUD_SPEC.items():
-            cur.execute(f"SELECT id FROM {spec['header_table']} WHERE is_deleted = false")
-            active = {str(r[0]) for r in cur.fetchall()}
+            cur.execute(f"SELECT COUNT(*) FROM {spec['header_table']} WHERE is_deleted = false")
+            total_trx = int(cur.fetchone()[0])
+
+            trx_checks = [c for c in all_checks if c["trx_type"] == trx_type]
+            cand_ids = sorted({c["header_id"] for c in trx_checks if c["header_id"]})
+            active_checked: set[str] = set()
+            if cand_ids:
+                ph = ", ".join(["%s"] * len(cand_ids))
+                cur.execute(
+                    f"SELECT id FROM {spec['header_table']} WHERE is_deleted = false AND id IN ({ph})",
+                    tuple(cand_ids),
+                )
+                active_checked = {str(r[0]) for r in cur.fetchall()}
+
             latest: dict[str, dict[str, Any]] = {}
-            for c in all_checks:
-                if c["trx_type"] != trx_type or c["header_id"] not in active:
+            for c in trx_checks:
+                if c["header_id"] not in active_checked:
                     continue
                 if c["header_id"] not in latest or c["diperiksa_at"] > latest[c["header_id"]]["diperiksa_at"]:
                     latest[c["header_id"]] = c
@@ -1347,9 +1409,9 @@ def get_checks_overview(limit: int = 50) -> dict[str, Any]:
             per_type.append(
                 {
                     "trx_type": trx_type,
-                    "total_transaksi": len(active),
+                    "total_transaksi": total_trx,
                     "sudah_dicek": len(latest),
-                    "belum_dicek": len(active) - len(latest),
+                    "belum_dicek": max(total_trx - len(latest), 0),
                     "sesuai": sesuai,
                     "tidak_sesuai": len(latest) - sesuai,
                 }

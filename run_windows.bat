@@ -17,6 +17,7 @@ set "CMD=%~1"
 if "%CMD%"=="" goto :help
 shift
 
+if /I "%CMD%"=="cluster"   ( "%PY%" scripts\cluster_manage.py %1 %2 %3 %4 & goto :eof )
 if /I "%CMD%"=="seed"      ( "%PY%" scripts\seed_oltp.py --reset %1 %2 %3 & goto :eof )
 if /I "%CMD%"=="etl"       ( "%PY%" -m etl.run_pipeline %1 %2 %3 & goto :eof )
 if /I "%CMD%"=="simulate"  ( "%PY%" scripts\simulate_changes.py %1 %2 %3 & goto :eof )
@@ -34,7 +35,8 @@ if /I "%CMD%"=="all" (
 :help
 echo Pemakaian: run_windows.bat ^<perintah^>
 echo.
-echo   seed       Seed master + transaksi ke CockroachDB (reset)
+echo   cluster    Kelola cluster 3-node secure (setup / serve / status / stop / start)
+echo   seed       Seed master + transaksi (>= 1 juta baris) ke CockroachDB (reset)
 echo   etl        Jalankan pipeline ETL (CockroachDB -^> Lake -^> DW)
 echo   simulate   Simulasi perubahan master (SCD 2/6) + transaksi baru
 echo   demo       Demo konkurensi 2 user booking (backend harus jalan)

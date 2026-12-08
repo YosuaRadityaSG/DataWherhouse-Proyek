@@ -1,14 +1,18 @@
 -- =============================================================================
 -- DDL OLTP (CockroachDB) - Sistem Transaksi Gudang (Warehouse)
 -- =============================================================================
--- Catatan Desain:
--- 1. Seluruh tabel memiliki created_at, updated_at, dan is_deleted untuk
+-- Optimasi Distributed Database (CockroachDB):
+-- 1. UUID (gen_random_uuid()) pada seluruh tabel untuk mencegah write hotspot
+--    di cluster 3-node (distribusi merata antar Raft range).
+-- 2. Composite Primary Key pada tabel detail & lokasi:
+--    - master_lokasi      : PRIMARY KEY (kode_warehouse, id) -> co-locate rak per gudang
+--    - trx_*_detail       : PRIMARY KEY (header_id, id)      -> co-locate item detail per dokumen
+-- 3. Covering Index STORING (...) pada query listing, agregasi stok, dan master
+--    sehingga CockroachDB dapat mengeksekusi Index-Only Scan tanpa index join balik.
+-- 4. Seluruh tabel memiliki created_at, updated_at, dan is_deleted untuk
 --    mendukung penarikan data incremental dan soft delete ke Data Lake.
--- 2. Pada tabel TRANSAKSI (header & detail), kolom yang rawan input manusia
---    (tanggal input, kode/SKU, status, nama, no. plat, satuan, qty) sengaja
---    dirancang bertipe STRING/TEXT tanpa CHECK ketat dan tanpa FOREIGN KEY /
---    UNIQUE keras pada no_dokumen agar simulasi data kotor ("orang rese" ~5%)
---    dapat benar-benar masuk ke OLTP, lalu ditangani oleh Data Quality di Lake.
+-- 5. Pada tabel TRANSAKSI (header & detail), kolom rawan input manusia sengaja
+--    longgar (STRING) agar simulasi data kotor ("orang rese" ~5%) dapat masuk.
 -- =============================================================================
 
 CREATE DATABASE IF NOT EXISTS warehouse_oltp;
@@ -32,8 +36,9 @@ CREATE TABLE IF NOT EXISTS master_warehouse (
 );
 CREATE INDEX IF NOT EXISTS idx_master_warehouse_inc ON master_warehouse (updated_at, id);
 
+-- Composite PK (kode_warehouse, id) agar seluruh rak di gudang yang sama berdekatan
 CREATE TABLE IF NOT EXISTS master_lokasi (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
     kode_lokasi STRING NOT NULL UNIQUE,
     kode_warehouse STRING NOT NULL,
     zona STRING NOT NULL,
@@ -44,9 +49,13 @@ CREATE TABLE IF NOT EXISTS master_lokasi (
     status_aktif STRING NOT NULL DEFAULT 'AKTIF',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    is_deleted BOOLEAN NOT NULL DEFAULT false
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (kode_warehouse, id)
 );
 CREATE INDEX IF NOT EXISTS idx_master_lokasi_inc ON master_lokasi (updated_at, id);
+CREATE INDEX IF NOT EXISTS idx_master_lokasi_kode_storing
+    ON master_lokasi (kode_lokasi)
+    STORING (zona, lorong, rak, bin, kapasitas_unit, status_aktif, is_deleted);
 
 CREATE TABLE IF NOT EXISTS master_kategori_produk (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -72,6 +81,9 @@ CREATE TABLE IF NOT EXISTS master_produk (
     is_deleted BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS idx_master_produk_inc ON master_produk (updated_at, id);
+CREATE INDEX IF NOT EXISTS idx_master_produk_sku_storing
+    ON master_produk (sku)
+    STORING (nama_produk, kode_kategori, satuan_standar, berat_kg, status_aktif, is_deleted);
 
 CREATE TABLE IF NOT EXISTS master_supplier (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -143,8 +155,8 @@ CREATE TABLE IF NOT EXISTS master_driver (
 CREATE INDEX IF NOT EXISTS idx_master_driver_inc ON master_driver (updated_at, id);
 
 -- =============================================================================
--- BAGIAN B: 5 TRANSAKSI WAREHOUSE (HEADER + DETAIL ITEM)
--- Kolom input manusia sengaja longgar (STRING) agar data kotor dapat masuk.
+-- BAGIAN B: TRANSAKSI WAREHOUSE (HEADER + DETAIL ITEM)
+-- Detail menggunakan Composite PK (header_id, id) + Covering Index STORING (...)
 -- =============================================================================
 
 -- 1. BARANG MASUK (INBOUND / RECEIVING)
@@ -165,9 +177,12 @@ CREATE TABLE IF NOT EXISTS trx_inbound_header (
     is_deleted BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS idx_trx_inbound_h_inc ON trx_inbound_header (updated_at, id);
+CREATE INDEX IF NOT EXISTS idx_trx_inbound_h_list_storing
+    ON trx_inbound_header (is_deleted, updated_at DESC, id)
+    STORING (no_dokumen, tanggal_inbound, kode_warehouse, kode_supplier, status_dokumen, catatan, created_at);
 
 CREATE TABLE IF NOT EXISTS trx_inbound_detail (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
     header_id UUID NOT NULL,
     line_no INT NOT NULL DEFAULT 1,
     sku STRING,
@@ -178,12 +193,15 @@ CREATE TABLE IF NOT EXISTS trx_inbound_detail (
     kondisi_barang STRING,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    is_deleted BOOLEAN NOT NULL DEFAULT false
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (header_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_trx_inbound_d_inc ON trx_inbound_detail (updated_at, id);
-CREATE INDEX IF NOT EXISTS idx_trx_inbound_d_hdr ON trx_inbound_detail (header_id);
+CREATE INDEX IF NOT EXISTS idx_trx_inbound_d_sku_loc_storing
+    ON trx_inbound_detail (is_deleted, sku, kode_lokasi)
+    STORING (qty, satuan, kondisi_barang);
 
--- 2. STOCK OPNAME
+-- 2. STOCK OPNAME (skema kompatibilitas)
 CREATE TABLE IF NOT EXISTS trx_stock_opname_header (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     no_dokumen STRING,
@@ -200,7 +218,7 @@ CREATE TABLE IF NOT EXISTS trx_stock_opname_header (
 CREATE INDEX IF NOT EXISTS idx_trx_so_h_inc ON trx_stock_opname_header (updated_at, id);
 
 CREATE TABLE IF NOT EXISTS trx_stock_opname_detail (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
     header_id UUID NOT NULL,
     line_no INT NOT NULL DEFAULT 1,
     sku STRING,
@@ -211,10 +229,10 @@ CREATE TABLE IF NOT EXISTS trx_stock_opname_detail (
     keterangan_selisih STRING,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    is_deleted BOOLEAN NOT NULL DEFAULT false
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (header_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_trx_so_d_inc ON trx_stock_opname_detail (updated_at, id);
-CREATE INDEX IF NOT EXISTS idx_trx_so_d_hdr ON trx_stock_opname_detail (header_id);
 
 -- 3. BOOKING BARANG DI WAREHOUSE
 CREATE TABLE IF NOT EXISTS trx_booking_header (
@@ -234,9 +252,12 @@ CREATE TABLE IF NOT EXISTS trx_booking_header (
     is_deleted BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS idx_trx_booking_h_inc ON trx_booking_header (updated_at, id);
+CREATE INDEX IF NOT EXISTS idx_trx_booking_h_list_storing
+    ON trx_booking_header (is_deleted, updated_at DESC, id)
+    STORING (no_dokumen, tanggal_booking, tanggal_expired_booking, kode_warehouse, kode_customer, status_booking, prioritas, catatan, created_at);
 
 CREATE TABLE IF NOT EXISTS trx_booking_detail (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
     header_id UUID NOT NULL,
     line_no INT NOT NULL DEFAULT 1,
     sku STRING,
@@ -245,12 +266,15 @@ CREATE TABLE IF NOT EXISTS trx_booking_detail (
     satuan STRING,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    is_deleted BOOLEAN NOT NULL DEFAULT false
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (header_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_trx_booking_d_inc ON trx_booking_detail (updated_at, id);
-CREATE INDEX IF NOT EXISTS idx_trx_booking_d_hdr ON trx_booking_detail (header_id);
+CREATE INDEX IF NOT EXISTS idx_trx_booking_d_sku_loc_storing
+    ON trx_booking_detail (is_deleted, sku, kode_lokasi)
+    STORING (qty_booking, satuan);
 
--- 4. SORTING BARANG SEBELUM MASUK TRUK
+-- 4. SORTING BARANG SEBELUM MASUK TRUK (skema kompatibilitas)
 CREATE TABLE IF NOT EXISTS trx_sorting_header (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     no_dokumen STRING,
@@ -270,7 +294,7 @@ CREATE TABLE IF NOT EXISTS trx_sorting_header (
 CREATE INDEX IF NOT EXISTS idx_trx_sorting_h_inc ON trx_sorting_header (updated_at, id);
 
 CREATE TABLE IF NOT EXISTS trx_sorting_detail (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
     header_id UUID NOT NULL,
     line_no INT NOT NULL DEFAULT 1,
     sku STRING,
@@ -282,10 +306,10 @@ CREATE TABLE IF NOT EXISTS trx_sorting_detail (
     hasil_qc STRING,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    is_deleted BOOLEAN NOT NULL DEFAULT false
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (header_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_trx_sorting_d_inc ON trx_sorting_detail (updated_at, id);
-CREATE INDEX IF NOT EXISTS idx_trx_sorting_d_hdr ON trx_sorting_detail (header_id);
 
 -- 5. PENGANGKUTAN (SHIPMENT / TRANSPORT)
 CREATE TABLE IF NOT EXISTS trx_shipment_header (
@@ -309,9 +333,12 @@ CREATE TABLE IF NOT EXISTS trx_shipment_header (
     is_deleted BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS idx_trx_shipment_h_inc ON trx_shipment_header (updated_at, id);
+CREATE INDEX IF NOT EXISTS idx_trx_shipment_h_list_storing
+    ON trx_shipment_header (is_deleted, updated_at DESC, id)
+    STORING (no_dokumen, tanggal_berangkat, tanggal_tiba_estimasi, kode_warehouse_asal, kode_customer, status_shipment, ongkos_kirim, catatan, created_at);
 
 CREATE TABLE IF NOT EXISTS trx_shipment_detail (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
     header_id UUID NOT NULL,
     line_no INT NOT NULL DEFAULT 1,
     sku STRING,
@@ -321,7 +348,10 @@ CREATE TABLE IF NOT EXISTS trx_shipment_detail (
     berat_kg STRING,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    is_deleted BOOLEAN NOT NULL DEFAULT false
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (header_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_trx_shipment_d_inc ON trx_shipment_detail (updated_at, id);
-CREATE INDEX IF NOT EXISTS idx_trx_shipment_d_hdr ON trx_shipment_detail (header_id);
+CREATE INDEX IF NOT EXISTS idx_trx_shipment_d_sku_loc_storing
+    ON trx_shipment_detail (is_deleted, sku, kode_lokasi_asal)
+    STORING (qty_kirim, satuan, berat_kg);

@@ -73,3 +73,10 @@ class CheckSubmitPayload(BaseModel):
     diperiksa_oleh: str = Field(..., min_length=2, max_length=80)
     catatan: str | None = None
     items: list[CheckItemResult] = Field(default_factory=list)
+
+
+class LoginPayload(BaseModel):
+    """Kredensial login role pengguna (user_admin / user_operator / user_checker / user_analyst)."""
+
+    username: str = Field(..., min_length=2, max_length=60)
+    password: str = Field(..., min_length=2, max_length=120)

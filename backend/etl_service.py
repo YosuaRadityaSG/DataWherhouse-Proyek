@@ -107,6 +107,7 @@ def get_dq_summary(source_table: str | None = None, rule_code: str | None = None
 
     with lake_session(cfg) as lc:
         total_rejects = lc.execute("SELECT COUNT(*) FROM meta.dq_rejects WHERE is_resolved = FALSE").fetchone()[0]
+        total_resolved_rejects = lc.execute("SELECT COUNT(*) FROM meta.dq_rejects WHERE is_resolved = TRUE").fetchone()[0]
         total_dirty_attr_fixed = lc.execute("SELECT COUNT(*) FROM meta.dq_dirty_events").fetchone()[0]
 
         # Hitung jumlah baris clean unik yang mengalami perbaikan (is_dirty_fixed = TRUE)
@@ -211,6 +212,8 @@ def get_dq_summary(source_table: str | None = None, rule_code: str | None = None
             "total_fixed_rows": fixed_rows_count,
             "total_fixed_attributes": total_dirty_attr_fixed,
             "total_rejected_rows": total_rejects,
+            "total_resolved_rejects": total_resolved_rejects,
+            "total_historical_rejects": total_rejects + total_resolved_rejects,
         },
         "by_rule_rejects": by_rule_rejects,
         "by_rule_fixed": by_rule_fixed,

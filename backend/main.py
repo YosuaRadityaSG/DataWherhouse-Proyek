@@ -5,10 +5,19 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Body, FastAPI, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
+from backend.auth_service import (
+    ACTIVE_ROLE_CTX,
+    _public_role_view,
+    enforce_rbac,
+    get_active_role_spec,
+    list_roles,
+    login_user,
+)
+from backend.cluster_service import get_cluster_status, verify_live_db_rbac
 from backend.etl_service import get_dq_summary, get_etl_status, trigger_etl
 from backend.oltp_service import (
     check_oltp_health,
@@ -54,6 +63,7 @@ from backend.warehouse_service import (
 from backend.schemas import (
     CheckSubmitPayload,
     ContractPayload,
+    LoginPayload,
     ProductPayload,
     SimulateChangesRequest,
     SpamRequest,
@@ -89,15 +99,62 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def rbac_middleware(request: Request, call_next):
+    try:
+        role_key = enforce_rbac(request)
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    token = ACTIVE_ROLE_CTX.set(role_key)
+    try:
+        return await call_next(request)
+    finally:
+        ACTIVE_ROLE_CTX.reset(token)
+
+
 @app.get("/api/health")
 def api_health() -> dict[str, Any]:
     cfg = get_settings()
     return {
         "status": "OK",
         "oltp": check_oltp_health(),
+        "tls_secure": cfg.is_tls_secure,
+        "sslmode": cfg.cockroach_sslmode,
+        "hosts_configured": cfg.effective_hosts,
+        "active_role": _public_role_view(get_active_role_spec()),
         "duckdb_lake_path": str(cfg.duckdb_lake_path),
         "duckdb_dw_path": str(cfg.duckdb_dw_path),
     }
+
+
+# =============================================================================
+# ENDPOINT AUTENTIKASI RBAC & STATUS CLUSTER 3-NODE SECURE
+# =============================================================================
+
+
+@app.get("/api/auth/roles")
+def api_auth_roles() -> dict[str, Any]:
+    return list_roles()
+
+
+@app.post("/api/auth/login")
+def api_auth_login(payload: LoginPayload) -> dict[str, Any]:
+    return login_user(payload.username, payload.password)
+
+
+@app.get("/api/auth/me")
+def api_auth_me() -> dict[str, Any]:
+    return {"user": _public_role_view(get_active_role_spec())}
+
+
+@app.get("/api/cluster/status")
+def api_cluster_status() -> dict[str, Any]:
+    return get_cluster_status()
+
+
+@app.post("/api/cluster/verify-rbac")
+def api_cluster_verify_rbac() -> dict[str, Any]:
+    return verify_live_db_rbac()
 
 
 # =============================================================================

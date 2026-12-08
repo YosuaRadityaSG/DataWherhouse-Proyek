@@ -2,9 +2,9 @@ import React, { useEffect, useState } from 'react'
 import {
   LayoutDashboard, PackagePlus, BookmarkCheck, Truck,
   Flame, Workflow, ShieldCheck, BarChart3, Gauge, Package, MapPin, FileSignature,
-  ListChecks, Menu, Warehouse, Table2,
+  ListChecks, Menu, Warehouse, Table2, Server, KeyRound,
 } from 'lucide-react'
-import { api } from './api'
+import { api, getStoredAuth } from './api'
 import { TRX_META, REPORT_META } from './trxConfig'
 import OverviewDwPage from './pages/OverviewDwPage'
 import FactTablePage from './pages/FactTablePage'
@@ -18,6 +18,7 @@ import ProductsPage from './pages/ProductsPage'
 import StockItemsPage from './pages/StockItemsPage'
 import ContractsPage from './pages/ContractsPage'
 import ChecksPage from './pages/ChecksPage'
+import ClusterRolePage from './pages/ClusterRolePage'
 
 const NAV_GROUPS = [
   {
@@ -53,6 +54,7 @@ const NAV_GROUPS = [
   {
     title: 'Pipeline & Kontrol',
     items: [
+      { id: 'cluster_rbac', label: 'Cluster 3-Node & RBAC', icon: Server },
       { id: 'etl', label: 'Kontrol ETL & Watermark', icon: Workflow },
       { id: 'dq', label: 'Data Quality (Lake)', icon: ShieldCheck },
       { id: 'spam', label: 'Spam & Orang Rese', icon: Flame },
@@ -70,6 +72,7 @@ export default function App() {
   const [activePage, setActivePageState] = useState(readHash)
   const [health, setHealth] = useState(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [authUser, setAuthUser] = useState(() => getStoredAuth().user)
 
   const setActivePage = (id) => {
     window.location.hash = id
@@ -98,6 +101,7 @@ export default function App() {
     if (section === 'pengecekan') return <ChecksPage onNavigate={setActivePage} />
     if (section === 'overview') return <OverviewDwPage onNavigate={setActivePage} />
     if (section === 'fact_tables') return <FactTablePage initialFact={param} onNavigate={setActivePage} />
+    if (section === 'cluster_rbac') return <ClusterRolePage authUser={authUser} onAuthChange={setAuthUser} />
     if (section === 'etl') return <EtlControlPage />
     if (section === 'dq') return <DataQualityPage />
     if (section === 'spam') return <SpamPage />
@@ -137,8 +141,21 @@ export default function App() {
         <div className="sidebar-status">
           <span className={`pill block ${health === null ? '' : connected ? 'ok' : 'warn'}`} title={health?.oltp?.message || ''}>
             <span className="dot" />
-            {health === null ? 'Memeriksa koneksi...' : connected ? 'CockroachDB terhubung' : 'CockroachDB offline'}
+            {health === null
+              ? 'Memeriksa koneksi...'
+              : connected
+                ? `CockroachDB ${health?.oltp?.live_nodes ? `${health.oltp.live_nodes}/${health.oltp.total_nodes} Node` : 'terhubung'}${health?.oltp?.tls_secure ? ' • TLS' : ''}`
+                : 'CockroachDB offline'}
           </span>
+          <button
+            className="nav-btn"
+            style={{ marginTop: 6, background: '#1e293b', fontSize: 12, padding: '6px 10px' }}
+            onClick={() => setActivePage('cluster_rbac')}
+            title="Klik untuk ganti role atau uji RBAC"
+          >
+            <KeyRound size={14} />
+            <span>{authUser ? `${authUser.label}` : 'Role: Admin Gudang (Default)'}</span>
+          </button>
         </div>
 
         {NAV_GROUPS.map((grp) => (
@@ -165,8 +182,8 @@ export default function App() {
         {health && !connected && (
           <div className="alert warn">
             <span>
-              <strong>CockroachDB belum terhubung.</strong> Halaman operasional &amp; transaksi membutuhkan CockroachDB aktif
-              (cek isi <code>.env</code> lalu jalankan <code>cockroach start-single-node --insecure</code>). Halaman Report DW tetap bisa dibuka.
+              <strong>CockroachDB belum terhubung.</strong> Halaman operasional &amp; transaksi membutuhkan cluster CockroachDB aktif
+              (jalankan <code>python scripts/cluster_manage.py serve</code>). Halaman Report DW tetap bisa dibuka.
             </span>
           </div>
         )}
