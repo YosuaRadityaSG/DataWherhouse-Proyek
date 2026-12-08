@@ -19,7 +19,7 @@ class TransactionPayload(BaseModel):
 
 
 class SpamRequest(BaseModel):
-    trx_type: Literal["all", "inbound", "stock_opname", "booking", "sorting", "shipment"] = "all"
+    trx_type: Literal["all", "inbound", "booking", "shipment"] = "all"
     count_per_trx: int = Field(default=20, ge=1, le=500)
     dirty_ratio: float = Field(default=0.75, ge=0.0, le=1.0)
 

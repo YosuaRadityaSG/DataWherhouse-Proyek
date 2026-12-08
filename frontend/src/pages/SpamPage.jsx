@@ -69,11 +69,9 @@ export default function SpamPage() {
             <div className="field">
               <label>Target Transaksi</label>
               <select value={trxType} onChange={(e) => setTrxType(e.target.value)}>
-                <option value="all">Semua 5 Transaksi</option>
+                <option value="all">Semua 3 Transaksi</option>
                 <option value="inbound">Barang Masuk (Inbound)</option>
-                <option value="stock_opname">Stock Opname</option>
                 <option value="booking">Booking Barang</option>
-                <option value="sorting">Sorting Sebelum Truk</option>
                 <option value="shipment">Pengangkutan (Shipment)</option>
               </select>
             </div>

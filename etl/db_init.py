@@ -35,9 +35,7 @@ MASTER_TABLES: list[str] = [
 
 TRANSACTION_TYPES: list[str] = [
     "inbound",
-    "stock_opname",
     "booking",
-    "sorting",
     "shipment",
 ]
 

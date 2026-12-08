@@ -92,6 +92,10 @@ export const api = {
 
   getReportFilters: () => request('/reports/filters'),
   getDwOverview: () => request('/reports/overview'),
+  listFactTables: () => request('/reports/facts'),
+  getFactTable: (factName, params = {}) => request(`/reports/facts/${factName}${qs(params)}`),
+  exportFactTableCsvUrl: (factName, params = {}) =>
+    `${API_BASE}/reports/facts/${factName}/export.csv${qs(params)}`,
   getReport: (trxType, params = {}) => {
     const qs = new URLSearchParams()
     Object.entries(params).forEach(([k, v]) => {

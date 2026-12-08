@@ -49,7 +49,8 @@ def get_etl_status() -> dict[str, Any]:
             """
         )
         wm_cols = [d[0] for d in watermarks_rel.description]
-        watermarks = [dict(zip(wm_cols, r)) for r in watermarks_rel.fetchall()]
+        active_tables = set(ALL_OLTP_TABLES)
+        watermarks = [dict(zip(wm_cols, r)) for r in watermarks_rel.fetchall() if r[0] in active_tables]
 
         logs_rel = lc.execute(
             """

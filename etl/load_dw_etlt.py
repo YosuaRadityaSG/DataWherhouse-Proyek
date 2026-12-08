@@ -77,8 +77,7 @@ def _stage_from_lake_to_dw(dw_conn: duckdb.DuckDBPyConnection, batch_id: str) ->
         "stg.dim_warehouse_src", "stg.dim_location_src", "stg.dim_product_src",
         "stg.dim_supplier_src", "stg.dim_customer_src", "stg.dim_employee_src",
         "stg.dim_vehicle_src", "stg.dim_driver_src",
-        "stg.fact_inbound_src", "stg.fact_stock_opname_src", "stg.fact_booking_src",
-        "stg.fact_sorting_src", "stg.fact_shipment_src",
+        "stg.fact_inbound_src", "stg.fact_booking_src", "stg.fact_shipment_src",
         "stg.fact_contract_src", "stg.fact_inspection_src",
     ]
     for tbl in stg_tables:
@@ -183,25 +182,6 @@ def _stage_from_lake_to_dw(dw_conn: duckdb.DuckDBPyConnection, batch_id: str) ->
 
     dw_conn.execute(
         """
-        INSERT INTO stg.fact_stock_opname_src
-        SELECT
-            d._source_pk, h._source_pk,
-            CAST(strftime(h.tanggal_opname, '%Y%m%d') AS INTEGER),
-            h.kode_warehouse, d.kode_lokasi, d.sku,
-            COALESCE(h.kode_karyawan_petugas, 'UNKNOWN'),
-            h.no_dokumen, d.line_no, h.status_opname, d.satuan, d.keterangan_selisih,
-            h.trx_timestamp, d.qty_sistem, d.qty_fisik,
-            (d.qty_fisik - d.qty_sistem),
-            ROUND((d.qty_fisik - d.qty_sistem) * COALESCE(p.berat_kg, 1.000), 3), ?
-        FROM lake_db.clean.trx_stock_opname_detail d
-        JOIN lake_db.clean.trx_stock_opname_header h ON d.header_id = h._source_pk
-        LEFT JOIN lake_db.clean.master_produk p ON d.sku = p.sku
-        """,
-        [batch_id],
-    )
-
-    dw_conn.execute(
-        """
         INSERT INTO stg.fact_booking_src
         SELECT
             d._source_pk, h._source_pk,
@@ -215,24 +195,6 @@ def _stage_from_lake_to_dw(dw_conn: duckdb.DuckDBPyConnection, batch_id: str) ->
         FROM lake_db.clean.trx_booking_detail d
         JOIN lake_db.clean.trx_booking_header h ON d.header_id = h._source_pk
         LEFT JOIN lake_db.clean.master_produk p ON d.sku = p.sku
-        """,
-        [batch_id],
-    )
-
-    dw_conn.execute(
-        """
-        INSERT INTO stg.fact_sorting_src
-        SELECT
-            d._source_pk, h._source_pk,
-            CAST(strftime(h.tanggal_sorting, '%Y%m%d') AS INTEGER),
-            h.kode_warehouse, d.kode_lokasi_asal, d.sku,
-            COALESCE(h.kode_karyawan_sorter, 'UNKNOWN'),
-            COALESCE(h.kode_kendaraan_target, 'UNKNOWN'),
-            h.no_dokumen, d.line_no, h.no_booking_ref, d.no_koli,
-            h.zona_staging, h.status_sorting, d.hasil_qc, d.satuan,
-            h.trx_timestamp, d.qty_sorted, d.berat_total_kg, ?
-        FROM lake_db.clean.trx_sorting_detail d
-        JOIN lake_db.clean.trx_sorting_header h ON d.header_id = h._source_pk
         """,
         [batch_id],
     )
@@ -530,36 +492,7 @@ def _load_facts_as_of(dw_conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
         [loaded_at],
     )
 
-    # 2. fact_stock_opname
-    dw_conn.execute(
-        """
-        INSERT OR REPLACE INTO dw.fact_stock_opname
-        SELECT
-            f.source_detail_pk, f.source_header_pk,
-            COALESCE(dd.date_sk, -1),
-            COALESCE(w.warehouse_sk, -1),
-            COALESCE(l.location_sk, -1),
-            COALESCE(p.product_sk, -1),
-            COALESCE(e.employee_sk, -1),
-            f.no_dokumen, f.line_no, f.status_opname, f.satuan, f.keterangan_selisih,
-            f.trx_timestamp, f.qty_sistem, f.qty_fisik, f.qty_selisih, f.berat_selisih_kg,
-            f._batch_id, ?
-        FROM stg.fact_stock_opname_src f
-        LEFT JOIN dw.dim_date dd ON dd.date_sk = f.date_sk
-        LEFT JOIN dw.dim_warehouse w ON w.kode_warehouse = f.kode_warehouse AND w.warehouse_sk > 0
-            AND f.trx_timestamp >= w.effective_from AND f.trx_timestamp < w.effective_to
-        LEFT JOIN dw.dim_location l ON l.kode_lokasi = f.kode_lokasi AND l.location_sk > 0
-            AND f.trx_timestamp >= l.effective_from AND f.trx_timestamp < l.effective_to
-        LEFT JOIN dw.dim_product p ON p.sku = f.sku AND p.product_sk > 0
-            AND f.trx_timestamp >= p.effective_from AND f.trx_timestamp < p.effective_to
-        LEFT JOIN dw.dim_employee e ON e.kode_karyawan = f.kode_karyawan AND e.employee_sk > 0
-            AND f.trx_timestamp >= e.effective_from AND f.trx_timestamp < e.effective_to
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY f.source_detail_pk ORDER BY p.version DESC, w.version DESC) = 1
-        """,
-        [loaded_at],
-    )
-
-    # 3. fact_booking
+    # 2. fact_booking
     dw_conn.execute(
         """
         INSERT OR REPLACE INTO dw.fact_booking
@@ -593,40 +526,7 @@ def _load_facts_as_of(dw_conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
         [loaded_at],
     )
 
-    # 4. fact_sorting
-    dw_conn.execute(
-        """
-        INSERT OR REPLACE INTO dw.fact_sorting
-        SELECT
-            f.source_detail_pk, f.source_header_pk,
-            COALESCE(dd.date_sk, -1),
-            COALESCE(w.warehouse_sk, -1),
-            COALESCE(l.location_sk, -1),
-            COALESCE(p.product_sk, -1),
-            COALESCE(e.employee_sk, -1),
-            COALESCE(v.vehicle_sk, -1),
-            f.no_dokumen, f.line_no, f.no_booking_ref, f.no_koli,
-            f.zona_staging, f.status_sorting, f.hasil_qc, f.satuan,
-            f.trx_timestamp, f.qty_sorted, f.berat_total_kg,
-            f._batch_id, ?
-        FROM stg.fact_sorting_src f
-        LEFT JOIN dw.dim_date dd ON dd.date_sk = f.date_sk
-        LEFT JOIN dw.dim_warehouse w ON w.kode_warehouse = f.kode_warehouse AND w.warehouse_sk > 0
-            AND f.trx_timestamp >= w.effective_from AND f.trx_timestamp < w.effective_to
-        LEFT JOIN dw.dim_location l ON l.kode_lokasi = f.kode_lokasi AND l.location_sk > 0
-            AND f.trx_timestamp >= l.effective_from AND f.trx_timestamp < l.effective_to
-        LEFT JOIN dw.dim_product p ON p.sku = f.sku AND p.product_sk > 0
-            AND f.trx_timestamp >= p.effective_from AND f.trx_timestamp < p.effective_to
-        LEFT JOIN dw.dim_employee e ON e.kode_karyawan = f.kode_karyawan AND e.employee_sk > 0
-            AND f.trx_timestamp >= e.effective_from AND f.trx_timestamp < e.effective_to
-        LEFT JOIN dw.dim_vehicle v ON v.kode_kendaraan = f.kode_kendaraan AND v.vehicle_sk > 0
-            AND f.trx_timestamp >= v.effective_from AND f.trx_timestamp < v.effective_to
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY f.source_detail_pk ORDER BY p.version DESC, w.version DESC) = 1
-        """,
-        [loaded_at],
-    )
-
-    # 5. fact_shipment
+    # 3. fact_shipment
     dw_conn.execute(
         """
         INSERT OR REPLACE INTO dw.fact_shipment

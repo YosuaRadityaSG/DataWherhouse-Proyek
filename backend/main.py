@@ -23,9 +23,12 @@ from backend.oltp_service import (
     update_transaction,
 )
 from backend.report_service import (
+    export_fact_table_csv,
     export_report_csv,
     get_dw_overview,
     get_report_filters,
+    list_fact_tables,
+    query_fact_table,
     query_transaction_report,
 )
 from backend.warehouse_service import (
@@ -329,6 +332,33 @@ def api_report_filters() -> dict[str, Any]:
 @app.get("/api/reports/overview")
 def api_report_overview() -> dict[str, Any]:
     return get_dw_overview()
+
+
+@app.get("/api/reports/facts")
+def api_report_facts_list() -> dict[str, Any]:
+    return list_fact_tables()
+
+
+@app.get("/api/reports/facts/{fact_name}/export.csv")
+def api_report_fact_export_csv(
+    fact_name: str,
+    search: str | None = Query(default=None),
+):
+    csv_content = export_fact_table_csv(fact_name=fact_name, search=search)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{fact_name}.csv"',
+    }
+    return StreamingResponse(iter([csv_content]), media_type="text/csv", headers=headers)
+
+
+@app.get("/api/reports/facts/{fact_name}")
+def api_report_fact_detail(
+    fact_name: str,
+    search: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    return query_fact_table(fact_name=fact_name, search=search, limit=limit, offset=offset)
 
 
 @app.get("/api/reports/{trx_type}")

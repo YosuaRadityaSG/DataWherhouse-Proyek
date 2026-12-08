@@ -119,7 +119,7 @@ def test_end_to_end_1000_rows_idempotent_and_scd(tmp_path: Path):
         cors_origins=["*"],
     )
 
-    # 1. Seed 5 x 1000 transaksi dengan ~5% kotor
+    # 1. Seed 3 x 1000 transaksi dengan ~5% kotor
     payload = build_seed_payload(count_per_trx=1000, dirty_ratio=0.05)
     for tbl, rows in payload["masters"].items():
         _insert_oltp(oltp_raw_conn, tbl, rows)
@@ -132,7 +132,7 @@ def test_end_to_end_1000_rows_idempotent_and_scd(tmp_path: Path):
     # 2. Run ETL pertama
     res1 = run_full_pipeline(settings=settings, oltp_conn=oltp_adapter)
     assert res1["status"] == "SUCCESS"
-    assert res1["rows_extracted"] > 10000
+    assert res1["rows_extracted"] > 8000
 
     rec1 = res1["reconciliation"]
     assert rec1["totals"]["fact_equals_clean"] is True

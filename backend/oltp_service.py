@@ -36,21 +36,6 @@ TRX_CRUD_SPEC: dict[str, dict[str, Any]] = {
             "qty", "satuan", "kondisi_barang",
         ],
     },
-    "stock_opname": {
-        "header_table": "trx_stock_opname_header",
-        "detail_table": "trx_stock_opname_detail",
-        "date_col": "tanggal_opname",
-        "wh_col": "kode_warehouse",
-        "status_col": "status_opname",
-        "header_cols": [
-            "no_dokumen", "tanggal_opname", "kode_warehouse",
-            "kode_karyawan_petugas", "nama_petugas_input", "status_opname", "catatan",
-        ],
-        "detail_cols": [
-            "line_no", "sku", "kode_lokasi", "qty_sistem", "qty_fisik",
-            "satuan", "keterangan_selisih",
-        ],
-    },
     "booking": {
         "header_table": "trx_booking_header",
         "detail_table": "trx_booking_detail",
@@ -64,22 +49,6 @@ TRX_CRUD_SPEC: dict[str, dict[str, Any]] = {
         ],
         "detail_cols": [
             "line_no", "sku", "kode_lokasi", "qty_booking", "satuan",
-        ],
-    },
-    "sorting": {
-        "header_table": "trx_sorting_header",
-        "detail_table": "trx_sorting_detail",
-        "date_col": "tanggal_sorting",
-        "wh_col": "kode_warehouse",
-        "status_col": "status_sorting",
-        "header_cols": [
-            "no_dokumen", "tanggal_sorting", "kode_warehouse", "no_booking_ref",
-            "kode_karyawan_sorter", "kode_kendaraan_target", "no_plat_target",
-            "zona_staging", "status_sorting", "catatan",
-        ],
-        "detail_cols": [
-            "line_no", "sku", "kode_lokasi_asal", "qty_sorted", "satuan",
-            "no_koli", "berat_total_kg", "hasil_qc",
         ],
     },
     "shipment": {
@@ -276,6 +245,109 @@ def _extract_positive_qty_oltp(val: Any) -> Decimal | None:
     return None
 
 
+_INACTIVE_STATUSES = ("CANCELLED", "CANCLED", "BATAL", "BTAL", "DIBATALKAN")
+
+
+def _query_inbound_total(cur, sku: str, loc: str) -> Decimal:
+    cur.execute(
+        """
+        SELECT d.qty
+        FROM trx_inbound_detail d
+        JOIN trx_inbound_header h ON d.header_id = h.id
+        WHERE h.is_deleted = false
+          AND d.is_deleted = false
+          AND UPPER(TRIM(COALESCE(h.status_dokumen, ''))) NOT IN ('BATAL', 'BTAL', 'CANCELLED', 'CANCLED', 'DIBATALKAN')
+          AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
+          AND UPPER(TRIM(COALESCE(d.kode_lokasi, ''))) = %s
+        """,
+        (sku, loc),
+    )
+    total = Decimal("0")
+    for (q_raw,) in cur.fetchall():
+        q_val = _extract_positive_qty_oltp(q_raw)
+        if q_val is not None:
+            total += q_val
+    return total
+
+
+def _query_shipment_total(cur, sku: str, loc: str, exclude_header_id: str | None = None, for_update: bool = True) -> Decimal:
+    lock_sql = " FOR UPDATE" if for_update else ""
+    if exclude_header_id:
+        cur.execute(
+            f"""
+            SELECT d.qty_kirim
+            FROM trx_shipment_detail d
+            JOIN trx_shipment_header h ON d.header_id = h.id
+            WHERE h.is_deleted = false
+              AND d.is_deleted = false
+              AND h.id <> %s
+              AND UPPER(TRIM(COALESCE(h.status_shipment, ''))) NOT IN ('CANCELLED', 'CANCLED', 'BATAL', 'BTAL', 'DIBATALKAN')
+              AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
+              AND UPPER(TRIM(COALESCE(d.kode_lokasi_asal, ''))) = %s{lock_sql}
+            """,
+            (exclude_header_id, sku, loc),
+        )
+    else:
+        cur.execute(
+            f"""
+            SELECT d.qty_kirim
+            FROM trx_shipment_detail d
+            JOIN trx_shipment_header h ON d.header_id = h.id
+            WHERE h.is_deleted = false
+              AND d.is_deleted = false
+              AND UPPER(TRIM(COALESCE(h.status_shipment, ''))) NOT IN ('CANCELLED', 'CANCLED', 'BATAL', 'BTAL', 'DIBATALKAN')
+              AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
+              AND UPPER(TRIM(COALESCE(d.kode_lokasi_asal, ''))) = %s{lock_sql}
+            """,
+            (sku, loc),
+        )
+    total = Decimal("0")
+    for (q_raw,) in cur.fetchall():
+        q_val = _extract_positive_qty_oltp(q_raw)
+        if q_val is not None:
+            total += q_val
+    return total
+
+
+def _query_booked_total(cur, sku: str, loc: str, exclude_header_id: str | None = None, for_update: bool = True) -> Decimal:
+    lock_sql = " FOR UPDATE" if for_update else ""
+    if exclude_header_id:
+        cur.execute(
+            f"""
+            SELECT d.qty_booking
+            FROM trx_booking_detail d
+            JOIN trx_booking_header h ON d.header_id = h.id
+            WHERE h.is_deleted = false
+              AND d.is_deleted = false
+              AND h.id <> %s
+              AND UPPER(TRIM(COALESCE(h.status_booking, ''))) NOT IN ('CANCELLED', 'CANCLED', 'BATAL', 'BTAL', 'DIBATALKAN')
+              AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
+              AND UPPER(TRIM(COALESCE(d.kode_lokasi, ''))) = %s{lock_sql}
+            """,
+            (exclude_header_id, sku, loc),
+        )
+    else:
+        cur.execute(
+            f"""
+            SELECT d.qty_booking
+            FROM trx_booking_detail d
+            JOIN trx_booking_header h ON d.header_id = h.id
+            WHERE h.is_deleted = false
+              AND d.is_deleted = false
+              AND UPPER(TRIM(COALESCE(h.status_booking, ''))) NOT IN ('CANCELLED', 'CANCLED', 'BATAL', 'BTAL', 'DIBATALKAN')
+              AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
+              AND UPPER(TRIM(COALESCE(d.kode_lokasi, ''))) = %s{lock_sql}
+            """,
+            (sku, loc),
+        )
+    total = Decimal("0")
+    for (q_raw,) in cur.fetchall():
+        q_val = _extract_positive_qty_oltp(q_raw)
+        if q_val is not None:
+            total += q_val
+    return total
+
+
 def _check_booking_stock_availability(
     cur,
     details_data: list[dict[str, Any]],
@@ -283,12 +355,13 @@ def _check_booking_stock_availability(
 ) -> None:
     """Memvalidasi ketersediaan stok per (sku, kode_lokasi) secara atomik sebelum menyimpan Booking.
 
-    Rumus Stok Tersedia pada Rak/Lokasi:
-        Available = Total Inbound Aktif (qty > 0) - Total Booking Aktif (status != CANCELLED/BATAL)
+    Rumus Stok Tersedia untuk Booking pada Rak/Lokasi:
+        Stok di Rak = Total Inbound Aktif - Total Shipment Aktif
+        Available   = max(Stok di Rak - Total Booking Aktif, 0)
 
-    Menggunakan transaksi database agar jika 2 user men-submit booking untuk SKU & Lokasi
-    yang sama di waktu bersamaan (race condition) ketika stok terbatas, CockroachDB / transaksi
-    hanya meloloskan 1 user pertama dan menolak user ke-2 dengan HTTP 409 Conflict.
+    Mengunci baris master_lokasi & master_produk (FOR UPDATE) secara terurut deterministik
+    agar ketika 2+ laptop men-submit booking di waktu bersamaan saat stok terbatas,
+    CockroachDB hanya meloloskan 1 transaksi dan menolak lainnya dengan HTTP 409 Conflict.
     """
     requested_by_key: dict[tuple[str, str], Decimal] = {}
     for det in details_data:
@@ -301,91 +374,93 @@ def _check_booking_stock_availability(
         key = (sku, loc)
         requested_by_key[key] = requested_by_key.get(key, Decimal("0")) + qty_req
 
-    for (sku, loc), req_qty in requested_by_key.items():
-        # Kunci baris master_lokasi (jika terdaftar di master) untuk mencegah race condition paralel
+    for (sku, loc), req_qty in sorted(requested_by_key.items()):
+        # Kunci baris master_lokasi & master_produk (urutan deterministik mencegah deadlock)
         cur.execute(
             "SELECT kode_lokasi FROM master_lokasi WHERE UPPER(TRIM(kode_lokasi)) = %s FOR UPDATE",
             (loc,),
         )
-        loc_exists = cur.fetchone()
-        if not loc_exists:
+        if not cur.fetchone():
             # Lokasi fiktif (simulasi data kotor) -> biarkan masuk untuk ditolak oleh DQ Engine di Data Lake
             continue
 
-        cur.execute("SELECT sku FROM master_produk WHERE UPPER(TRIM(sku)) = %s", (sku,))
+        cur.execute(
+            "SELECT sku FROM master_produk WHERE UPPER(TRIM(sku)) = %s FOR UPDATE",
+            (sku,),
+        )
         if not cur.fetchone():
             # SKU fiktif (simulasi data kotor) -> biarkan masuk ke DQ Engine
             continue
 
-        # Hitung seluruh stok masuk (Inbound) aktif pada SKU & Lokasi tersebut
-        cur.execute(
-            """
-            SELECT d.qty
-            FROM trx_inbound_detail d
-            JOIN trx_inbound_header h ON d.header_id = h.id
-            WHERE h.is_deleted = false
-              AND d.is_deleted = false
-              AND UPPER(TRIM(COALESCE(h.status_dokumen, ''))) NOT IN ('BATAL', 'BTAL', 'CANCELLED')
-              AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
-              AND UPPER(TRIM(COALESCE(d.kode_lokasi, ''))) = %s
-            """,
-            (sku, loc),
-        )
-        inbound_total = Decimal("0")
-        for (q_raw,) in cur.fetchall():
-            q_val = _extract_positive_qty_oltp(q_raw)
-            if q_val is not None:
-                inbound_total += q_val
-
-        # Hitung seluruh Booking aktif lainnya pada SKU & Lokasi tersebut (FOR UPDATE mencegah double-booking bersamaan)
-        if exclude_header_id:
-            cur.execute(
-                """
-                SELECT d.qty_booking
-                FROM trx_booking_detail d
-                JOIN trx_booking_header h ON d.header_id = h.id
-                WHERE h.is_deleted = false
-                  AND d.is_deleted = false
-                  AND h.id <> %s
-                  AND UPPER(TRIM(COALESCE(h.status_booking, ''))) NOT IN ('CANCELLED', 'CANCLED', 'BATAL', 'BTAL')
-                  AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
-                  AND UPPER(TRIM(COALESCE(d.kode_lokasi, ''))) = %s
-                FOR UPDATE
-                """,
-                (exclude_header_id, sku, loc),
-            )
-        else:
-            cur.execute(
-                """
-                SELECT d.qty_booking
-                FROM trx_booking_detail d
-                JOIN trx_booking_header h ON d.header_id = h.id
-                WHERE h.is_deleted = false
-                  AND d.is_deleted = false
-                  AND UPPER(TRIM(COALESCE(h.status_booking, ''))) NOT IN ('CANCELLED', 'CANCLED', 'BATAL', 'BTAL')
-                  AND UPPER(TRIM(COALESCE(d.sku, ''))) = %s
-                  AND UPPER(TRIM(COALESCE(d.kode_lokasi, ''))) = %s
-                FOR UPDATE
-                """,
-                (sku, loc),
-            )
-
-        booked_total = Decimal("0")
-        for (q_raw,) in cur.fetchall():
-            q_val = _extract_positive_qty_oltp(q_raw)
-            if q_val is not None:
-                booked_total += q_val
+        inbound_total = _query_inbound_total(cur, sku, loc)
+        shipment_total = _query_shipment_total(cur, sku, loc, exclude_header_id=None, for_update=True)
+        booked_total = _query_booked_total(cur, sku, loc, exclude_header_id=exclude_header_id, for_update=True)
 
         # Hanya terapkan batas stok jika kombinasi (sku, kode_lokasi) tersebut memiliki stok Inbound tercatat (> 0)
         if inbound_total > 0:
-            available_stock = inbound_total - booked_total
+            available_stock = max(inbound_total - shipment_total - booked_total, Decimal("0"))
             if req_qty > available_stock:
                 raise HTTPException(
                     status_code=409,
                     detail=(
                         f"Stok tidak mencukupi untuk SKU {sku} di lokasi {loc}! "
                         f"Stok Tersedia: {available_stock} (Total Inbound: {inbound_total}, "
-                        f"Sudah Dibooking: {booked_total}), Permintaan Booking: {req_qty}."
+                        f"Total Keluar/Shipment: {shipment_total}, Sudah Dibooking: {booked_total}), "
+                        f"Permintaan Booking: {req_qty}."
+                    ),
+                )
+
+
+def _check_shipment_stock_availability(
+    cur,
+    details_data: list[dict[str, Any]],
+    exclude_header_id: str | None = None,
+) -> None:
+    """Memvalidasi ketersediaan stok fisik per (sku, kode_lokasi_asal) secara atomik sebelum menyimpan Shipment.
+
+    Rumus Stok di Rak:
+        Available = max(Total Inbound Aktif - Total Shipment Aktif, 0)
+
+    Mengunci baris master_lokasi, master_produk, dan trx_shipment_detail (FOR UPDATE) agar
+    ketika 2+ laptop mengirim barang yang sama secara bersamaan hingga stok habis, hanya 1 yang lolos.
+    """
+    requested_by_key: dict[tuple[str, str], Decimal] = {}
+    for det in details_data:
+        sku = str(det.get("sku") or "").strip().upper()
+        loc = str(det.get("kode_lokasi_asal") or "").strip().upper()
+        qty_req = _extract_positive_qty_oltp(det.get("qty_kirim"))
+        if not sku or not loc or qty_req is None:
+            continue
+        key = (sku, loc)
+        requested_by_key[key] = requested_by_key.get(key, Decimal("0")) + qty_req
+
+    for (sku, loc), req_qty in sorted(requested_by_key.items()):
+        cur.execute(
+            "SELECT kode_lokasi FROM master_lokasi WHERE UPPER(TRIM(kode_lokasi)) = %s FOR UPDATE",
+            (loc,),
+        )
+        if not cur.fetchone():
+            continue
+
+        cur.execute(
+            "SELECT sku FROM master_produk WHERE UPPER(TRIM(sku)) = %s FOR UPDATE",
+            (sku,),
+        )
+        if not cur.fetchone():
+            continue
+
+        inbound_total = _query_inbound_total(cur, sku, loc)
+        shipment_total = _query_shipment_total(cur, sku, loc, exclude_header_id=exclude_header_id, for_update=True)
+
+        if inbound_total > 0:
+            available_stock = max(inbound_total - shipment_total, Decimal("0"))
+            if req_qty > available_stock:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Stok tidak mencukupi untuk pengiriman SKU {sku} di lokasi {loc}! "
+                        f"Stok Tersedia: {available_stock} (Total Inbound: {inbound_total}, "
+                        f"Sudah Dikirim: {shipment_total}), Permintaan Kirim: {req_qty}."
                     ),
                 )
 
@@ -420,8 +495,12 @@ def create_transaction(trx_type: str, header_data: dict[str, Any], details_data:
         with _open_oltp() as conn, conn.cursor() as cur:
             if trx_type == "booking":
                 st_val = str(header_data.get("status_booking") or "CONFIRMED").strip().upper()
-                if st_val not in ("CANCELLED", "CANCLED", "BATAL", "BTAL"):
+                if st_val not in _INACTIVE_STATUSES:
                     _check_booking_stock_availability(cur, details_data, exclude_header_id=None)
+            elif trx_type == "shipment":
+                st_val = str(header_data.get("status_shipment") or "DIKIRIM").strip().upper()
+                if st_val not in _INACTIVE_STATUSES:
+                    _check_shipment_stock_availability(cur, details_data, exclude_header_id=None)
 
             cur.execute(
                 f"INSERT INTO {htbl} ({', '.join(h_cols)}) VALUES ({', '.join(['%s'] * len(h_cols))})",
@@ -458,8 +537,12 @@ def update_transaction(
 
             if trx_type == "booking":
                 st_val = str(header_data.get("status_booking") or "CONFIRMED").strip().upper()
-                if st_val not in ("CANCELLED", "CANCLED", "BATAL", "BTAL"):
+                if st_val not in _INACTIVE_STATUSES:
                     _check_booking_stock_availability(cur, details_data, exclude_header_id=header_id)
+            elif trx_type == "shipment":
+                st_val = str(header_data.get("status_shipment") or "DIKIRIM").strip().upper()
+                if st_val not in _INACTIVE_STATUSES:
+                    _check_shipment_stock_availability(cur, details_data, exclude_header_id=header_id)
 
             set_clauses = [f"{c} = %s" for c in spec["header_cols"]] + ["updated_at = %s"]
             vals = (

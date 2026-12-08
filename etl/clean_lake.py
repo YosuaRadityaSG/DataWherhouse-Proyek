@@ -467,17 +467,13 @@ def clean_lake_layer(
 
                 date_col_map = {
                     "inbound": "tanggal_inbound",
-                    "stock_opname": "tanggal_opname",
                     "booking": "tanggal_booking",
-                    "sorting": "tanggal_sorting",
                     "shipment": "tanggal_berangkat",
                 }
                 wh_col = "kode_warehouse_asal" if trx_type == "shipment" else "kode_warehouse"
                 status_col_map = {
                     "inbound": ("status_dokumen", "STATUS_INBOUND", "DITERIMA"),
-                    "stock_opname": ("status_opname", "STATUS_OPNAME", "SELESAI"),
                     "booking": ("status_booking", "STATUS_BOOKING", "CONFIRMED"),
-                    "sorting": ("status_sorting", "STATUS_SORTING", "SIAP_MUAT"),
                     "shipment": ("status_shipment", "STATUS_SHIPMENT", "DIKIRIM"),
                 }
 
@@ -572,18 +568,6 @@ def clean_lake_layer(
                             is_dirty_fixed, ",".join(flags) if flags else None, h["updated_at"],
                         ))
 
-                    elif trx_type == "stock_opname":
-                        nama_ptg = _clean_name(h["nama_petugas_input"])
-                        is_dirty_fixed = len(flags) > 0
-                        if is_dirty_fixed:
-                            record_rule(hdr_tbl, "HEADER_DIRTY_FIXED", "CLEANED", f"Header {hdr_tbl} diperbaiki dan masuk layer clean", 1)
-                        clean_hdr_rows.append((
-                            pk, batch_id, now_ts, no_dok, parsed_date, trx_ts, wh_clean,
-                            _clean_code(h["kode_karyawan_petugas"]), nama_ptg,
-                            st_clean or st_default, _clean_text(h["catatan"]),
-                            is_dirty_fixed, ",".join(flags) if flags else None, h["updated_at"],
-                        ))
-
                     elif trx_type == "booking":
                         exp_date, exp_dirty = _parse_date_flexible(h["tanggal_expired_booking"])
                         if exp_date is None:
@@ -605,21 +589,6 @@ def clean_lake_layer(
                             _clean_code(h["kode_karyawan_admin"]), st_clean or st_default,
                             prio_clean or "NORMAL", _clean_text(h["catatan"]),
                             is_dirty_fixed, ",".join(flags) if flags else None, h["updated_at"],
-                        ))
-
-                    elif trx_type == "sorting":
-                        plat = _clean_plate(h["no_plat_target"])
-                        if h["no_plat_target"] and h["no_plat_target"] != plat:
-                            record_dirty(hdr_tbl, pk, "no_plat_target", "TRIM_COLLAPSE_CASING", h["no_plat_target"], plat, flags)
-                        is_dirty_fixed = len(flags) > 0
-                        if is_dirty_fixed:
-                            record_rule(hdr_tbl, "HEADER_DIRTY_FIXED", "CLEANED", f"Header {hdr_tbl} diperbaiki dan masuk layer clean", 1)
-                        clean_hdr_rows.append((
-                            pk, batch_id, now_ts, no_dok, parsed_date, trx_ts, wh_clean,
-                            _clean_code(h["no_booking_ref"]), _clean_code(h["kode_karyawan_sorter"]),
-                            _clean_code(h["kode_kendaraan_target"]), plat,
-                            _clean_code(h["zona_staging"]) or "STAGING-A", st_clean or st_default,
-                            _clean_text(h["catatan"]), is_dirty_fixed, ",".join(flags) if flags else None, h["updated_at"],
                         ))
 
                     elif trx_type == "shipment":
@@ -676,7 +645,7 @@ def clean_lake_layer(
                         record_reject(det_tbl, "DETAIL", pk, hdr_id, no_dok_ref, d, "INVALID_MASTER_REF", f"SKU tidak ditemukan di master_produk: {sku}")
                         continue
 
-                    loc_col = "kode_lokasi_asal" if trx_type in ("sorting", "shipment") else "kode_lokasi"
+                    loc_col = "kode_lokasi_asal" if trx_type == "shipment" else "kode_lokasi"
                     loc_raw = d[loc_col]
                     loc = _clean_code(loc_raw)
                     if not loc:
@@ -713,23 +682,6 @@ def clean_lake_layer(
                             is_fixed, ",".join(flags) if flags else None, d["updated_at"],
                         ))
 
-                    elif trx_type == "stock_opname":
-                        qty_sis = _parse_decimal_non_negative(d["qty_sistem"], Decimal("0.00"))
-                        qty_fis, qty_fixed, _ = _parse_decimal_positive(d["qty_fisik"])
-                        if qty_fis is None:
-                            record_reject(det_tbl, "DETAIL", pk, hdr_id, no_dok_ref, d, "INVALID_QTY", f"Qty fisik opname tidak valid: {d['qty_fisik']}")
-                            continue
-                        if qty_fixed:
-                            record_dirty(det_tbl, pk, "qty_fisik", "EXTRACT_NUMERIC_QTY", d["qty_fisik"], str(qty_fis), flags)
-                        is_fixed = len(flags) > 0
-                        if is_fixed:
-                            record_rule(det_tbl, "DETAIL_DIRTY_FIXED", "CLEANED", f"Detail {det_tbl} diperbaiki dan masuk layer clean", 1)
-                        clean_det_rows.append((
-                            pk, batch_id, now_ts, hdr_id, d["line_no"], sku, loc,
-                            qty_sis, qty_fis, satuan_clean or "PCS", _clean_text(d["keterangan_selisih"]),
-                            is_fixed, ",".join(flags) if flags else None, d["updated_at"],
-                        ))
-
                     elif trx_type == "booking":
                         qty_val, qty_fixed, _ = _parse_decimal_positive(d["qty_booking"])
                         if qty_val is None:
@@ -743,26 +695,6 @@ def clean_lake_layer(
                         clean_det_rows.append((
                             pk, batch_id, now_ts, hdr_id, d["line_no"], sku, loc,
                             qty_val, satuan_clean or "PCS",
-                            is_fixed, ",".join(flags) if flags else None, d["updated_at"],
-                        ))
-
-                    elif trx_type == "sorting":
-                        qty_val, qty_fixed, _ = _parse_decimal_positive(d["qty_sorted"])
-                        if qty_val is None:
-                            record_reject(det_tbl, "DETAIL", pk, hdr_id, no_dok_ref, d, "INVALID_QTY", f"Qty sorting tidak valid: {d['qty_sorted']}")
-                            continue
-                        if qty_fixed:
-                            record_dirty(det_tbl, pk, "qty_sorted", "EXTRACT_NUMERIC_QTY", d["qty_sorted"], str(qty_val), flags)
-                        berat = _parse_decimal_non_negative(d["berat_total_kg"], Decimal("1.000"))
-                        qc, qc_changed = _apply_mapping(d["hasil_qc"], typo_maps.get("QC", {}), "LOLOS")
-                        if qc_changed:
-                            record_dirty(det_tbl, pk, "hasil_qc", "MAP_TYPO_ATTR", d["hasil_qc"], qc, flags)
-                        is_fixed = len(flags) > 0
-                        if is_fixed:
-                            record_rule(det_tbl, "DETAIL_DIRTY_FIXED", "CLEANED", f"Detail {det_tbl} diperbaiki dan masuk layer clean", 1)
-                        clean_det_rows.append((
-                            pk, batch_id, now_ts, hdr_id, d["line_no"], sku, loc,
-                            qty_val, satuan_clean or "PCS", _clean_code(d["no_koli"]), berat, qc or "LOLOS",
                             is_fixed, ",".join(flags) if flags else None, d["updated_at"],
                         ))
 

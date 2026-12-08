@@ -61,7 +61,7 @@ def test_backend_api_reports_dq_and_csv(tmp_path: Path, monkeypatch):
     etl_st = client.get("/api/etl/status")
     assert etl_st.status_code == 200
     st_body = etl_st.json()
-    assert len(st_body["watermarks"]) == 21
+    assert len(st_body["watermarks"]) == 17
     assert st_body["reconciliation"]["totals"]["fact_equals_clean"] is True
     assert st_body["reconciliation"]["totals"]["detail_diff_equals_detail_rejects"] is True
 
@@ -107,6 +107,30 @@ def test_backend_api_reports_dq_and_csv(tmp_path: Path, monkeypatch):
         csv_res = client.get(f"/api/reports/{op_rep}/export.csv")
         assert csv_res.status_code == 200
         assert "no_dokumen" in csv_res.text
+
+    # 4b. Fact Table Explorer endpoints (5 fact tables aktif + CSV export)
+    facts_list = client.get("/api/reports/facts")
+    assert facts_list.status_code == 200
+    fact_names = [t["fact_name"] for t in facts_list.json()["tables"]]
+    assert fact_names == [
+        "fact_inbound",
+        "fact_booking",
+        "fact_shipment",
+        "fact_contract",
+        "fact_inspection",
+    ]
+    for fname in fact_names:
+        f_res = client.get(f"/api/reports/facts/{fname}?limit=10")
+        assert f_res.status_code == 200
+        f_body = f_res.json()
+        assert f_body["total_rows"] > 0
+        assert len(f_body["rows"]) > 0
+        assert len(f_body["schema"]) == len(f_body["columns"])
+        f_csv = client.get(f"/api/reports/facts/{fname}/export.csv")
+        assert f_csv.status_code == 200
+        assert "_batch_id" in f_csv.text
+
+    assert client.get("/api/reports/facts/fact_stock_opname").status_code == 404
 
     # 5. OLTP endpoint harus memberi HTTP 503 informatif ketika CockroachDB masih placeholder
     oltp_res = client.get("/api/transactions/inbound")

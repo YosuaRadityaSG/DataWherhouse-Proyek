@@ -95,12 +95,12 @@ function ItemDetail({ sku, onBack }) {
                 <tr>
                   <th>Lokasi</th><th>Gudang</th><th>Zona</th><th>Lorong / Rak / Bin</th>
                   <th className="num">Masuk</th><th className="num">Keluar</th><th className="num">Stok</th>
-                  <th className="num">Dibooking</th><th>Status</th>
+                  <th className="num">Dibooking</th><th className="num">Sisa Booking</th><th>Status</th>
                 </tr>
               </thead>
               <tbody>
                 {data.lokasi.length === 0 ? (
-                  <EmptyRow colSpan={9} text="Belum ada pergerakan barang." />
+                  <EmptyRow colSpan={10} text="Belum ada pergerakan barang." />
                 ) : data.lokasi.map((l) => (
                   <tr key={l.kode_lokasi}>
                     <td><strong>{l.kode_lokasi}</strong></td>
@@ -111,6 +111,7 @@ function ItemDetail({ sku, onBack }) {
                     <td className="num">{formatNumber(l.total_keluar)}</td>
                     <td className="num"><strong>{formatNumber(l.stok)}</strong></td>
                     <td className="num">{formatNumber(l.total_booking)}</td>
+                    <td className="num"><strong>{formatNumber(l.sisa_kuota_booking)}</strong></td>
                     <td><StatusBadge value={l.status} /></td>
                   </tr>
                 ))}

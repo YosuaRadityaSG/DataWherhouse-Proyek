@@ -10,7 +10,7 @@ Fitur:
 Rumus stok yang dipakai:
     Stok di Rak       = Total Masuk (Inbound) - Total Keluar (Shipment)       [min 0]
     Dibooking         = Total Booking aktif
-    Sisa Kuota Booking= Total Masuk - Total Booking aktif   (sama dengan validasi Booking di oltp_service)
+    Sisa Kuota Booking= Total Masuk - Total Keluar - Total Booking aktif   (sama dengan validasi Booking di oltp_service)
 Dokumen berstatus BATAL / CANCELLED dan baris is_deleted diabaikan.
 """
 
@@ -45,20 +45,15 @@ CANCEL_STATUSES = {"BATAL", "BTAL", "CANCELLED", "CANCLED", "DIBATALKAN"}
 # Kolom kunci per jenis transaksi untuk pengecekan barang
 CHECK_SPEC: dict[str, dict[str, Any]] = {
     "inbound": {"loc": "kode_lokasi", "qty": "qty", "party": ("kode_supplier", "supplier")},
-    "stock_opname": {"loc": "kode_lokasi", "qty": "qty_fisik", "party": None},
     "booking": {"loc": "kode_lokasi", "qty": "qty_booking", "party": ("kode_customer", "customer")},
-    "sorting": {"loc": "kode_lokasi_asal", "qty": "qty_sorted", "party": None, "berat": "berat_total_kg"},
     "shipment": {"loc": "kode_lokasi_asal", "qty": "qty_kirim", "party": ("kode_customer", "customer"), "berat": "berat_kg"},
 }
 
 # Kolom referensi master opsional pada header (diperiksa bila diisi)
 HEADER_REF_COLS: dict[str, str] = {
     "kode_karyawan_penerima": "karyawan",
-    "kode_karyawan_petugas": "karyawan",
     "kode_karyawan_admin": "karyawan",
-    "kode_karyawan_sorter": "karyawan",
     "kode_karyawan_dispatcher": "karyawan",
-    "kode_kendaraan_target": "kendaraan",
     "kode_kendaraan": "kendaraan",
     "kode_driver": "driver",
 }
@@ -503,7 +498,7 @@ def get_stock_item_detail(sku: str) -> dict[str, Any]:
                 "total_booking": slot["booking"],
                 "stok": st,
                 "berat_stok_kg": round(st * berat, 3),
-                "sisa_kuota_booking": slot["masuk"] - slot["booking"],
+                "sisa_kuota_booking": max(slot["masuk"] - slot["keluar"] - slot["booking"], 0.0),
                 "status": status,
             }
         )
@@ -1123,7 +1118,7 @@ def run_auto_check(
         else:
             checks.append(_chk("LOKASI", "Lokasi Rak", "OK", f"{loc} ({locm['zona']} / {locm['rak']})"))
 
-        qty_label = {"inbound": "Qty Masuk", "stock_opname": "Qty Fisik", "booking": "Qty Booking", "sorting": "Qty Sorting", "shipment": "Qty Kirim"}[trx_type]
+        qty_label = {"inbound": "Qty Masuk", "booking": "Qty Booking", "shipment": "Qty Kirim"}[trx_type]
         q_chk, qty = _qty_check(det.get(cspec["qty"]), qty_label)
         checks.append(q_chk)
 
@@ -1144,7 +1139,7 @@ def run_auto_check(
             requested[key] = prev_req + qty
             total_req = requested[key]
             if trx_type == "booking":
-                avail = slot["masuk"] - slot["booking"]
+                avail = slot["masuk"] - slot["keluar"] - slot["booking"]
                 if slot["masuk"] <= 0:
                     checks.append(_chk("STOK", "Ketersediaan Stok", "FAIL", f"Belum ada barang masuk untuk {sku} di {loc}"))
                 elif total_req > avail:
@@ -1152,11 +1147,10 @@ def run_auto_check(
                     checks.append(_chk("STOK", "Ketersediaan Stok", "FAIL", f"Stok untuk booking tidak cukup ({info}), diminta {_num(total_req)}"))
                 else:
                     checks.append(_chk("STOK", "Ketersediaan Stok", "OK", f"Tersedia {_num(avail)}, diminta {_num(total_req)}"))
-            elif trx_type in ("shipment", "sorting"):
+            elif trx_type == "shipment":
                 avail = _stok(slot)
-                level = "FAIL" if trx_type == "shipment" else "WARN"
                 if total_req > avail:
-                    checks.append(_chk("STOK", "Stok di Rak", level, f"Stok di rak {_num(avail)}, akan diproses {_num(total_req)}"))
+                    checks.append(_chk("STOK", "Stok di Rak", "FAIL", f"Stok di rak {_num(avail)}, akan diproses {_num(total_req)}"))
                 else:
                     checks.append(_chk("STOK", "Stok di Rak", "OK", f"Stok di rak {_num(avail)}, diproses {_num(total_req)}"))
             elif trx_type == "inbound":
@@ -1168,16 +1162,6 @@ def run_auto_check(
                     checks.append(_chk("KAPASITAS", "Kapasitas Rak", "WARN", f"Rak terisi {_num(used)}/{_num(kap)} unit (melebihi kapasitas rak)"))
                 elif kap:
                     checks.append(_chk("KAPASITAS", "Kapasitas Rak", "OK", f"Rak terisi {_num(used)}/{_num(kap)} unit"))
-            elif trx_type == "stock_opname":
-                s_chk, qty_sis = _qty_check(det.get("qty_sistem"), "Qty Sistem")
-                if s_chk["status"] != "OK":
-                    checks.append(s_chk)
-                if qty_sis is not None:
-                    selisih = qty - qty_sis
-                    if selisih != 0:
-                        checks.append(_chk("SELISIH", "Selisih Opname", "WARN", f"Fisik {_num(qty)} vs sistem {_num(qty_sis)} (selisih {'+' if selisih > 0 else ''}{_num(selisih)})"))
-                    else:
-                        checks.append(_chk("SELISIH", "Selisih Opname", "OK", "Fisik sesuai sistem"))
 
         if cspec.get("berat") and qty is not None and prod:
             raw_b = det.get(cspec["berat"])
@@ -1197,10 +1181,6 @@ def run_auto_check(
             kondisi = _norm(det.get("kondisi_barang"))
             if kondisi and kondisi != "BAIK":
                 checks.append(_chk("KONDISI", "Kondisi Barang", "WARN", f"Kondisi barang: {kondisi}"))
-        if trx_type == "sorting":
-            qc = _norm(det.get("hasil_qc"))
-            if qc and qc != "LOLOS":
-                checks.append(_chk("QC", "Hasil QC", "WARN", f"Hasil QC: {qc}"))
 
         items_out.append(
             {
@@ -1353,7 +1333,7 @@ def get_checks_overview(limit: int = 50) -> dict[str, Any]:
             FROM trx_pemeriksaan WHERE is_deleted = false
             """
         )
-        all_checks = _rows(cur)
+        all_checks = [c for c in _rows(cur) if c["trx_type"] in TRX_CRUD_SPEC]
         for trx_type, spec in TRX_CRUD_SPEC.items():
             cur.execute(f"SELECT id FROM {spec['header_table']} WHERE is_deleted = false")
             active = {str(r[0]) for r in cur.fetchall()}

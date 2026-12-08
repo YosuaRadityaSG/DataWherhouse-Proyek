@@ -59,7 +59,7 @@ export default function EtlControlPage() {
       <div className="topbar">
         <div>
           <h2>Kontrol Pipeline ETL &amp; Watermark</h2>
-          <p>Incremental Extract (21 Tabel CockroachDB) &rarr; Data Lake (Raw/Clean/Reject) &rarr; Data Warehouse (ETLT SCD 2/6 &amp; 7 Fact)</p>
+          <p>Incremental Extract (17 Tabel CockroachDB) &rarr; Data Lake (Raw/Clean/Reject) &rarr; Data Warehouse (ETLT SCD 2/6 &amp; 5 Fact)</p>
         </div>
         <div className="topbar-actions">
           <button className="btn" onClick={loadStatus} disabled={loading}>

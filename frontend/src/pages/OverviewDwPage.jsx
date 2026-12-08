@@ -1,14 +1,12 @@
 import React, { useEffect, useState } from 'react'
-import { RefreshCw, Layers } from 'lucide-react'
+import { RefreshCw, Layers, Table2 } from 'lucide-react'
 import { api } from '../api'
 import { formatNumber } from '../trxConfig'
 import { Alert, Kpi, EmptyRow } from '../ui'
 
 const FACT_CARDS = [
   ['inbound', 'Fact Inbound'],
-  ['stock_opname', 'Fact Stock Opname'],
   ['booking', 'Fact Booking'],
-  ['sorting', 'Fact Sorting'],
   ['shipment', 'Fact Shipment'],
   ['contract', 'Fact Kontrak Sewa'],
   ['inspection', 'Fact Pemeriksaan'],
@@ -43,9 +41,12 @@ export default function OverviewDwPage({ onNavigate }) {
       <div className="topbar">
         <div>
           <h2>Ringkasan Data Warehouse (Star Schema &amp; SCD)</h2>
-          <p>Pantau volume 7 Fact Tables serta pelacakan versi SCD Tipe 2 dan SCD Tipe 6 pada DuckDB DW</p>
+          <p>Pantau volume 5 Fact Tables serta pelacakan versi SCD Tipe 2 dan SCD Tipe 6 pada DuckDB DW</p>
         </div>
         <div className="topbar-actions">
+          <button className="btn btn-primary" onClick={() => onNavigate('fact_tables')}>
+            <Table2 size={15} /> Buka Fact Table (DW)
+          </button>
           <button className="btn" onClick={loadOverview} disabled={loading}>
             <RefreshCw size={15} className={loading ? 'spin' : ''} /> Refresh
           </button>

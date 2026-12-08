@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react'
 import {
-  LayoutDashboard, PackagePlus, ClipboardCheck, BookmarkCheck, ArrowDownUp, Truck,
+  LayoutDashboard, PackagePlus, BookmarkCheck, Truck,
   Flame, Workflow, ShieldCheck, BarChart3, Gauge, Package, MapPin, FileSignature,
-  ListChecks, Menu, Warehouse,
+  ListChecks, Menu, Warehouse, Table2,
 } from 'lucide-react'
 import { api } from './api'
+import { TRX_META, REPORT_META } from './trxConfig'
 import OverviewDwPage from './pages/OverviewDwPage'
+import FactTablePage from './pages/FactTablePage'
 import TransactionsPage from './pages/TransactionsPage'
 import SpamPage from './pages/SpamPage'
 import EtlControlPage from './pages/EtlControlPage'
@@ -32,9 +34,7 @@ const NAV_GROUPS = [
     title: 'Transaksi (CockroachDB)',
     items: [
       { id: 'trx_inbound', label: 'Barang Masuk', icon: PackagePlus },
-      { id: 'trx_stock_opname', label: 'Stock Opname', icon: ClipboardCheck },
       { id: 'trx_booking', label: 'Booking Barang', icon: BookmarkCheck },
-      { id: 'trx_sorting', label: 'Sorting Truk', icon: ArrowDownUp },
       { id: 'trx_shipment', label: 'Pengangkutan', icon: Truck },
     ],
   },
@@ -42,10 +42,9 @@ const NAV_GROUPS = [
     title: 'Report Data Warehouse',
     items: [
       { id: 'overview', label: 'Overview DW & SCD', icon: LayoutDashboard },
+      { id: 'fact_tables', label: 'Fact Table (DW)', icon: Table2 },
       { id: 'report_inbound', label: 'Report Inbound', icon: BarChart3 },
-      { id: 'report_stock_opname', label: 'Report Stock Opname', icon: BarChart3 },
       { id: 'report_booking', label: 'Report Booking', icon: BarChart3 },
-      { id: 'report_sorting', label: 'Report Sorting', icon: BarChart3 },
       { id: 'report_shipment', label: 'Report Shipment', icon: BarChart3 },
       { id: 'report_contract', label: 'Report Kontrak Sewa', icon: BarChart3 },
       { id: 'report_inspection', label: 'Report Pengecekan', icon: BarChart3 },
@@ -98,11 +97,18 @@ export default function App() {
     if (section === 'kontrak') return <ContractsPage />
     if (section === 'pengecekan') return <ChecksPage onNavigate={setActivePage} />
     if (section === 'overview') return <OverviewDwPage onNavigate={setActivePage} />
+    if (section === 'fact_tables') return <FactTablePage initialFact={param} onNavigate={setActivePage} />
     if (section === 'etl') return <EtlControlPage />
     if (section === 'dq') return <DataQualityPage />
     if (section === 'spam') return <SpamPage />
-    if (section.startsWith('trx_')) return <TransactionsPage key={section} trxType={section.replace('trx_', '')} />
-    if (section.startsWith('report_')) return <ReportPage key={section} trxType={section.replace('report_', '')} />
+    if (section.startsWith('trx_')) {
+      const trxKey = section.replace('trx_', '')
+      if (TRX_META[trxKey]) return <TransactionsPage key={section} trxType={trxKey} />
+    }
+    if (section.startsWith('report_')) {
+      const repKey = section.replace('report_', '')
+      if (REPORT_META[repKey]) return <ReportPage key={section} trxType={repKey} onNavigate={setActivePage} />
+    }
     return <CapacityPage onNavigate={setActivePage} />
   }
 

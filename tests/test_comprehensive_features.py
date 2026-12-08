@@ -276,20 +276,6 @@ def test_all_features_comprehensive_with_evidence(tmp_path: Path, monkeypatch):
                 {"sku": "SKU-0002", "nama_produk_input": "Produk Uji 2", "kode_lokasi": "LOC-JKT-A02", "qty": "10", "satuan": "BOX", "kondisi_barang": "BAIK"},
             ],
         },
-        "stock_opname": {
-            "header": {
-                "no_dokumen": "SO-CRUD-TEST-001",
-                "tanggal_opname": "2026-11-24",
-                "kode_warehouse": "WH-JKT-01",
-                "kode_karyawan_petugas": "EMP-002",
-                "nama_petugas_input": "Budi Santoso",
-                "status_opname": "SELESAI",
-                "catatan": "Uji CRUD Stock Opname Bersih",
-            },
-            "details": [
-                {"sku": "SKU-0001", "kode_lokasi": "LOC-JKT-A01", "qty_sistem": "50", "qty_fisik": "48", "satuan": "PCS", "keterangan_selisih": "Selisih 2 pcs"},
-            ],
-        },
         "booking": {
             "header": {
                 "no_dokumen": "BKG-CRUD-TEST-001",
@@ -305,23 +291,6 @@ def test_all_features_comprehensive_with_evidence(tmp_path: Path, monkeypatch):
             },
             "details": [
                 {"sku": "SKU-0003", "kode_lokasi": "LOC-JKT-A01", "qty_booking": "15", "satuan": "PCS"},
-            ],
-        },
-        "sorting": {
-            "header": {
-                "no_dokumen": "SRT-CRUD-TEST-001",
-                "tanggal_sorting": "2026-11-24",
-                "kode_warehouse": "WH-JKT-01",
-                "no_booking_ref": "BKG-CRUD-TEST-001",
-                "kode_karyawan_sorter": "EMP-004",
-                "kode_kendaraan_target": "VEH-001",
-                "no_plat_target": "B 9001 TRU",
-                "zona_staging": "STAGING-A",
-                "status_sorting": "SIAP_MUAT",
-                "catatan": "Uji CRUD Sorting Bersih",
-            },
-            "details": [
-                {"sku": "SKU-0003", "kode_lokasi_asal": "LOC-JKT-A01", "qty_sorted": "15", "satuan": "PCS", "no_koli": "KOLI-CRUD-01", "berat_total_kg": "22.5", "hasil_qc": "LOLOS"},
             ],
         },
         "shipment": {
@@ -435,6 +404,7 @@ def test_all_features_comprehensive_with_evidence(tmp_path: Path, monkeypatch):
     #    (Pastikan tidak ada Inbound/Booking sebelumnya di LOC-MDN-D08 untuk SKU-0040).
     oltp_raw.execute("DELETE FROM trx_inbound_detail WHERE sku = 'SKU-0040' AND kode_lokasi = 'LOC-MDN-D08'")
     oltp_raw.execute("DELETE FROM trx_booking_detail WHERE sku = 'SKU-0040' AND kode_lokasi = 'LOC-MDN-D08'")
+    oltp_raw.execute("DELETE FROM trx_shipment_detail WHERE sku = 'SKU-0040' AND kode_lokasi_asal = 'LOC-MDN-D08'")
 
     inb_stock_payload = {
         "header": {
@@ -747,7 +717,7 @@ def test_all_features_comprehensive_with_evidence(tmp_path: Path, monkeypatch):
     r_status = client.get("/api/etl/status")
     assert r_status.status_code == 200
     st_body = r_status.json()
-    assert len(st_body["watermarks"]) == 21
+    assert len(st_body["watermarks"]) == 17
     assert st_body["scd_summary"]["dim_product"]["entities_with_history"] >= 1
     assert st_body["scd_summary"]["dim_supplier"]["entities_with_history"] >= 1
 

@@ -55,46 +55,6 @@ REPORT_SPECS: dict[str, dict[str, Any]] = {
             JOIN dw.dim_product p ON f.product_sk = p.product_sk
         """,
     },
-    "stock_opname": {
-        "title": "Laporan Stock Opname Barang Titipan",
-        "select": """
-            SELECT
-                f.source_detail_pk, f.no_dokumen, f.line_no,
-                d.full_date AS tanggal, w.kode_warehouse, w.nama_warehouse,
-                l.kode_lokasi, p.sku, p.nama_produk,
-                p.historical_nama_kategori AS kategori_saat_trx,
-                e.nama_karyawan AS petugas,
-                f.status_opname AS status, f.satuan,
-                f.qty_sistem, f.qty_fisik AS qty, f.qty_selisih, f.berat_selisih_kg,
-                f.keterangan_selisih
-            FROM dw.fact_stock_opname f
-            JOIN dw.dim_date d ON f.date_sk = d.date_sk
-            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
-            JOIN dw.dim_location l ON f.location_sk = l.location_sk
-            JOIN dw.dim_product p ON f.product_sk = p.product_sk
-            JOIN dw.dim_employee e ON f.employee_sk = e.employee_sk
-        """,
-        "status_col": "f.status_opname",
-        "kpi_sql": """
-            SELECT
-                COUNT(DISTINCT f.no_dokumen) AS total_dokumen,
-                COUNT(*) AS total_item,
-                COALESCE(SUM(f.qty_fisik), 0) AS total_qty,
-                COALESCE(SUM(ABS(f.berat_selisih_kg)), 0) AS total_nilai
-            FROM dw.fact_stock_opname f
-            JOIN dw.dim_date d ON f.date_sk = d.date_sk
-            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
-            JOIN dw.dim_product p ON f.product_sk = p.product_sk
-        """,
-        "metric_expr": "ABS(f.berat_selisih_kg)",
-        "qty_expr": "f.qty_fisik",
-        "from_join": """
-            FROM dw.fact_stock_opname f
-            JOIN dw.dim_date d ON f.date_sk = d.date_sk
-            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
-            JOIN dw.dim_product p ON f.product_sk = p.product_sk
-        """,
-    },
     "booking": {
         "title": "Laporan Booking Penitipan Barang di Warehouse",
         "select": """
@@ -134,47 +94,6 @@ REPORT_SPECS: dict[str, dict[str, Any]] = {
         "qty_expr": "f.qty_booking",
         "from_join": """
             FROM dw.fact_booking f
-            JOIN dw.dim_date d ON f.date_sk = d.date_sk
-            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
-            JOIN dw.dim_product p ON f.product_sk = p.product_sk
-        """,
-    },
-    "sorting": {
-        "title": "Laporan Sorting Barang Sebelum Masuk Truk",
-        "select": """
-            SELECT
-                f.source_detail_pk, f.no_dokumen, f.line_no,
-                d.full_date AS tanggal, w.kode_warehouse, w.nama_warehouse,
-                l.kode_lokasi, p.sku, p.nama_produk,
-                v.kode_kendaraan, v.no_plat,
-                e.nama_karyawan AS sorter,
-                f.no_booking_ref, f.no_koli, f.zona_staging,
-                f.status_sorting AS status, f.hasil_qc, f.satuan,
-                f.qty_sorted AS qty, f.berat_total_kg
-            FROM dw.fact_sorting f
-            JOIN dw.dim_date d ON f.date_sk = d.date_sk
-            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
-            JOIN dw.dim_location l ON f.location_sk = l.location_sk
-            JOIN dw.dim_product p ON f.product_sk = p.product_sk
-            JOIN dw.dim_employee e ON f.employee_sk = e.employee_sk
-            JOIN dw.dim_vehicle v ON f.vehicle_sk = v.vehicle_sk
-        """,
-        "status_col": "f.status_sorting",
-        "kpi_sql": """
-            SELECT
-                COUNT(DISTINCT f.no_dokumen) AS total_dokumen,
-                COUNT(*) AS total_item,
-                COALESCE(SUM(f.qty_sorted), 0) AS total_qty,
-                COALESCE(SUM(f.berat_total_kg), 0) AS total_nilai
-            FROM dw.fact_sorting f
-            JOIN dw.dim_date d ON f.date_sk = d.date_sk
-            JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
-            JOIN dw.dim_product p ON f.product_sk = p.product_sk
-        """,
-        "metric_expr": "f.berat_total_kg",
-        "qty_expr": "f.qty_sorted",
-        "from_join": """
-            FROM dw.fact_sorting f
             JOIN dw.dim_date d ON f.date_sk = d.date_sk
             JOIN dw.dim_warehouse w ON f.warehouse_sk = w.warehouse_sk
             JOIN dw.dim_product p ON f.product_sk = p.product_sk
@@ -589,6 +508,243 @@ def export_report_csv(
         order_by = spec.get("order_by", "d.full_date DESC, f.no_dokumen DESC, f.line_no ASC")
         rel = dc.execute(
             f"{spec['select']} {where_sql} ORDER BY {order_by}",
+            params,
+        )
+        cols = [d[0] for d in rel.description]
+        data = rel.fetchall()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(cols)
+    for row in data:
+        writer.writerow(row)
+    return buf.getvalue()
+
+
+# =============================================================================
+# FACT TABLE EXPLORER (Raw Star Schema Fact Tables di DuckDB DW)
+# =============================================================================
+
+FACT_TABLE_SPECS: dict[str, dict[str, Any]] = {
+    "fact_inbound": {
+        "table": "dw.fact_inbound",
+        "label": "Fact Inbound (Barang Masuk)",
+        "report_key": "inbound",
+        "grain": "1 baris per item detail dokumen barang masuk",
+        "pk": "source_detail_pk",
+        "surrogate_keys": {
+            "date_sk": "dw.dim_date",
+            "warehouse_sk": "dw.dim_warehouse",
+            "location_sk": "dw.dim_location",
+            "product_sk": "dw.dim_product",
+            "supplier_sk": "dw.dim_supplier",
+            "employee_sk": "dw.dim_employee",
+        },
+        "measures": ["qty_diterima", "berat_total_kg"],
+        "search_cols": ["no_dokumen", "source_detail_pk", "no_surat_jalan", "status_dokumen", "_batch_id"],
+        "order_by": "trx_timestamp DESC, no_dokumen DESC, line_no ASC",
+    },
+    "fact_booking": {
+        "table": "dw.fact_booking",
+        "label": "Fact Booking (Hak Milik & Reservasi)",
+        "report_key": "booking",
+        "grain": "1 baris per item detail dokumen booking penitipan barang",
+        "pk": "source_detail_pk",
+        "surrogate_keys": {
+            "date_sk": "dw.dim_date",
+            "expired_date_sk": "dw.dim_date",
+            "warehouse_sk": "dw.dim_warehouse",
+            "location_sk": "dw.dim_location",
+            "product_sk": "dw.dim_product",
+            "customer_sk": "dw.dim_customer",
+            "employee_sk": "dw.dim_employee",
+        },
+        "measures": ["qty_booking", "berat_booking_kg"],
+        "search_cols": ["no_dokumen", "source_detail_pk", "status_booking", "prioritas", "_batch_id"],
+        "order_by": "trx_timestamp DESC, no_dokumen DESC, line_no ASC",
+    },
+    "fact_shipment": {
+        "table": "dw.fact_shipment",
+        "label": "Fact Shipment (Pengangkutan / Kirim)",
+        "report_key": "shipment",
+        "grain": "1 baris per item detail dokumen pengiriman barang",
+        "pk": "source_detail_pk",
+        "surrogate_keys": {
+            "date_sk": "dw.dim_date",
+            "estimasi_date_sk": "dw.dim_date",
+            "warehouse_sk": "dw.dim_warehouse",
+            "location_sk": "dw.dim_location",
+            "product_sk": "dw.dim_product",
+            "customer_sk": "dw.dim_customer",
+            "vehicle_sk": "dw.dim_vehicle",
+            "driver_sk": "dw.dim_driver",
+            "employee_sk": "dw.dim_employee",
+        },
+        "measures": ["qty_kirim", "berat_kg", "ongkos_kirim_alokasi"],
+        "search_cols": ["no_dokumen", "source_detail_pk", "status_shipment", "_batch_id"],
+        "order_by": "trx_timestamp DESC, no_dokumen DESC, line_no ASC",
+    },
+    "fact_contract": {
+        "table": "dw.fact_contract",
+        "label": "Fact Kontrak Sewa Gudang",
+        "report_key": "contract",
+        "grain": "1 baris per dokumen kontrak penyimpanan gudang",
+        "pk": "source_contract_pk",
+        "surrogate_keys": {
+            "start_date_sk": "dw.dim_date",
+            "end_date_sk": "dw.dim_date",
+            "warehouse_sk": "dw.dim_warehouse",
+            "customer_sk": "dw.dim_customer",
+        },
+        "measures": ["kapasitas_unit", "durasi_bulan", "tarif_bulanan", "total_nilai_kontrak"],
+        "search_cols": ["no_kontrak", "source_contract_pk", "status_kontrak", "_batch_id"],
+        "order_by": "trx_timestamp DESC, no_kontrak DESC",
+    },
+    "fact_inspection": {
+        "table": "dw.fact_inspection",
+        "label": "Fact Pemeriksaan Barang",
+        "report_key": "inspection",
+        "grain": "1 baris per pemeriksaan / verifikasi dokumen transaksi",
+        "pk": "source_inspection_pk",
+        "surrogate_keys": {
+            "date_sk": "dw.dim_date",
+            "warehouse_sk": "dw.dim_warehouse",
+        },
+        "measures": ["jumlah_item_diperiksa", "jumlah_item_tidak_sesuai", "is_sesuai"],
+        "search_cols": ["no_dokumen", "source_inspection_pk", "trx_type", "hasil", "diperiksa_oleh", "_batch_id"],
+        "order_by": "trx_timestamp DESC, no_dokumen DESC",
+    },
+}
+
+
+def _classify_fact_column(col_name: str, spec: dict[str, Any]) -> tuple[str, str | None]:
+    if col_name == spec["pk"]:
+        return "PK", None
+    if col_name in spec["surrogate_keys"]:
+        return "FK Surrogate Key", spec["surrogate_keys"][col_name]
+    if col_name in spec["measures"]:
+        return "Measure", None
+    if col_name.startswith("_"):
+        return "Audit ETL", None
+    return "Degenerate Dim", None
+
+
+def _build_fact_search(spec: dict[str, Any], search: str | None) -> tuple[str, list[Any]]:
+    if not search or not search.strip():
+        return "", []
+    like_q = f"%{search.strip()}%"
+    clauses = [f"CAST({col} AS VARCHAR) ILIKE ?" for col in spec["search_cols"]]
+    return " WHERE (" + " OR ".join(clauses) + ")", [like_q] * len(clauses)
+
+
+def _fetch_fact_summaries(dc: Any) -> list[dict[str, Any]]:
+    items = []
+    for fact_name, spec in FACT_TABLE_SPECS.items():
+        cnt = int(dc.execute(f"SELECT COUNT(*) FROM {spec['table']}").fetchone()[0])
+        items.append(
+            {
+                "fact_name": fact_name,
+                "table": spec["table"],
+                "label": spec["label"],
+                "report_key": spec["report_key"],
+                "grain": spec["grain"],
+                "pk": spec["pk"],
+                "row_count": cnt,
+                "surrogate_key_count": len(spec["surrogate_keys"]),
+                "measure_count": len(spec["measures"]),
+                "surrogate_keys": spec["surrogate_keys"],
+                "measures": spec["measures"],
+            }
+        )
+    return items
+
+
+def list_fact_tables() -> dict[str, Any]:
+    """Daftar seluruh Fact Tables aktif pada Star Schema DuckDB DW."""
+    cfg = get_settings()
+    init_dw_schema(cfg)
+    with dw_session(cfg) as dc:
+        tables = _fetch_fact_summaries(dc)
+    return {"tables": tables}
+
+
+def query_fact_table(
+    fact_name: str,
+    search: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Membaca baris mentah dan skema sebuah Fact Table HANYA dari DuckDB DW."""
+    if fact_name not in FACT_TABLE_SPECS:
+        raise HTTPException(status_code=404, detail=f"Fact table tidak dikenal: {fact_name}")
+
+    spec = FACT_TABLE_SPECS[fact_name]
+    where_sql, params = _build_fact_search(spec, search)
+    cfg = get_settings()
+    init_dw_schema(cfg)
+
+    with dw_session(cfg) as dc:
+        tables = _fetch_fact_summaries(dc)
+        total_all_rows = next((t["row_count"] for t in tables if t["fact_name"] == fact_name), 0)
+        total_rows = int(
+            dc.execute(f"SELECT COUNT(*) FROM {spec['table']}{where_sql}", params).fetchone()[0]
+        )
+
+        desc_rows = dc.execute(f"DESCRIBE {spec['table']}").fetchall()
+        schema = []
+        for r in desc_rows:
+            col_name, col_type = r[0], r[1]
+            role, ref = _classify_fact_column(col_name, spec)
+            schema.append(
+                {
+                    "name": col_name,
+                    "type": col_type,
+                    "role": role,
+                    "ref": ref,
+                }
+            )
+
+        rows_rel = dc.execute(
+            f"SELECT * FROM {spec['table']}{where_sql} ORDER BY {spec['order_by']} LIMIT ? OFFSET ?",
+            params + [limit, offset],
+        )
+        cols = [d[0] for d in rows_rel.description]
+        rows = [dict(zip(cols, r)) for r in rows_rel.fetchall()]
+
+    return {
+        "fact_name": fact_name,
+        "table": spec["table"],
+        "label": spec["label"],
+        "report_key": spec["report_key"],
+        "grain": spec["grain"],
+        "pk": spec["pk"],
+        "surrogate_keys": spec["surrogate_keys"],
+        "measures": spec["measures"],
+        "tables": tables,
+        "schema": schema,
+        "columns": cols,
+        "rows": rows,
+        "total_rows": total_rows,
+        "total_all_rows": total_all_rows,
+    }
+
+
+def export_fact_table_csv(
+    fact_name: str,
+    search: str | None = None,
+) -> str:
+    """Export seluruh baris Fact Table terfilter ke format CSV HANYA dari DuckDB DW."""
+    if fact_name not in FACT_TABLE_SPECS:
+        raise HTTPException(status_code=404, detail=f"Fact table tidak dikenal: {fact_name}")
+
+    spec = FACT_TABLE_SPECS[fact_name]
+    where_sql, params = _build_fact_search(spec, search)
+    cfg = get_settings()
+    init_dw_schema(cfg)
+
+    with dw_session(cfg) as dc:
+        rel = dc.execute(
+            f"SELECT * FROM {spec['table']}{where_sql} ORDER BY {spec['order_by']}",
             params,
         )
         cols = [d[0] for d in rel.description]

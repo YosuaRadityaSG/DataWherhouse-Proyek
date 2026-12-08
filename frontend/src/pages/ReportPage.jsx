@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Download, Search, RotateCcw } from 'lucide-react'
+import { Download, Search, RotateCcw, Table2 } from 'lucide-react'
 import {
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid,
 } from 'recharts'
@@ -9,7 +9,7 @@ import { Alert, Kpi, EmptyRow } from '../ui'
 
 const HIDDEN_COLS = new Set(['source_detail_pk', 'source_contract_pk', 'source_inspection_pk'])
 
-export default function ReportPage({ trxType }) {
+export default function ReportPage({ trxType, onNavigate }) {
   const meta = REPORT_META[trxType] || TRX_META[trxType]
   const hasProduct = meta?.hasProduct !== false
   const [filtersMeta, setFiltersMeta] = useState({ warehouses: [], products: [] })
@@ -118,6 +118,14 @@ export default function ReportPage({ trxType }) {
           <p>Sumber data: <strong>DuckDB Data Warehouse (Star Schema)</strong> — tidak menyentuh OLTP</p>
         </div>
         <div className="topbar-actions">
+          {onNavigate && (
+            <button
+              className="btn"
+              onClick={() => onNavigate(`fact_tables/fact_${trxType}`)}
+            >
+              <Table2 size={15} /> Lihat Fact Table
+            </button>
+          )}
           <a className="btn btn-primary" href={csvUrl} download={`report_${trxType}.csv`}>
             <Download size={16} /> Export CSV
           </a>
